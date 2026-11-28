@@ -18,9 +18,11 @@ describe("Sprint 8 appointment booking and charge import", { skip: !testDatabase
   let unitId = "";
   let slotId = "";
   let overlapSlotId = "";
+  let directSlotId = "";
   let serviceId = "";
   let priceListId = "";
   let patientIds: string[] = [];
+  let directPatientId = "";
   let bookedPatientId = "";
 
   const api = async (actor: typeof registrar | typeof cashier, path: string, body: unknown) => {
@@ -72,6 +74,15 @@ describe("Sprint 8 appointment booking and charge import", { skip: !testDatabase
         registeredUnitId: unitId,
       })),
     ).returning({ id: schema.patient.id })).map((patient) => patient.id);
+    const [directPatient] = await db.insert(schema.patient).values({
+      mrn: `TSTA-${token}-DIRECT`,
+      firstName: "Direct",
+      lastName: "Booking",
+      sex: "OTHER",
+      registeredUnitId: unitId,
+    }).returning({ id: schema.patient.id });
+    assert.ok(directPatient);
+    directPatientId = directPatient.id;
 
     const [service] = await db.insert(schema.serviceItem).values({
       code: `TSTA_${token}`,
@@ -112,8 +123,13 @@ describe("Sprint 8 appointment booking and charge import", { skip: !testDatabase
       await db.delete(schema.appointment).where(inArray(schema.appointment.patientId, patientIds));
       await db.delete(schema.patient).where(inArray(schema.patient.id, patientIds));
     }
+    if (directPatientId) {
+      await db.delete(schema.appointment).where(eq(schema.appointment.patientId, directPatientId));
+      await db.delete(schema.patient).where(eq(schema.patient.id, directPatientId));
+    }
     if (slotId) await db.delete(schema.appointmentSlot).where(eq(schema.appointmentSlot.id, slotId));
     if (overlapSlotId) await db.delete(schema.appointmentSlot).where(eq(schema.appointmentSlot.id, overlapSlotId));
+    if (directSlotId) await db.delete(schema.appointmentSlot).where(eq(schema.appointmentSlot.id, directSlotId));
     if (priceListId) await db.delete(schema.priceListItem).where(eq(schema.priceListItem.priceListId, priceListId));
     if (priceListId) await db.delete(schema.priceList).where(eq(schema.priceList.id, priceListId));
     if (serviceId) await db.delete(schema.serviceItem).where(eq(schema.serviceItem.id, serviceId));
@@ -154,6 +170,24 @@ describe("Sprint 8 appointment booking and charge import", { skip: !testDatabase
     assert.equal(result.body.code, "PATIENT_APPOINTMENT_OVERLAP");
     const [unchangedSlot] = await db.select().from(schema.appointmentSlot).where(eq(schema.appointmentSlot.id, overlapSlotId));
     assert.equal(unchangedSlot?.bookedCount, 0);
+  });
+
+  test("an appointment can be booked directly without a clinic session template", async () => {
+    const scheduledStart = new Date(Date.now() + 3 * 24 * 60 * 60_000);
+    scheduledStart.setUTCMinutes(0, 0, 0);
+    const result = await api(registrar, "/v1/appointments", {
+      patientId: directPatientId,
+      orgUnitId: unitId,
+      scheduledStart: scheduledStart.toISOString(),
+      durationMinutes: 25,
+      appointmentType: "NEW",
+    });
+    assert.equal(result.status, 201, JSON.stringify(result.body));
+    assert.equal(result.body.data.scheduledEnd, new Date(scheduledStart.getTime() + 25 * 60_000).toISOString());
+    const [createdSlot] = await db.select().from(schema.appointmentSlot)
+      .where(eq(schema.appointmentSlot.id, result.body.data.slotId));
+    assert.equal(createdSlot?.templateId, null);
+    directSlotId = createdSlot?.id ?? "";
   });
 
   test("CSV dry-run excludes rows with overlapping dated prices from validRows", async () => {
