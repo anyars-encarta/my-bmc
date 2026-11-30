@@ -44,6 +44,15 @@ export const parseOpenFdaTimeoutMs = (setting?: string) => {
 export const buildOpenFdaSearchQuery = (query: string) => {
   const terms = query.toLowerCase().match(/[a-z0-9]+/g) ?? [];
   if (!terms.length) return null;
+  const termGroups = terms.map((term) => {
+    if (term === "paracetamol" || term.startsWith("parace") || term.startsWith("paracet")) {
+      return [term, "acetaminophen"];
+    }
+    if (term === "acetaminophen" || term.startsWith("acetam")) {
+      return [term, "paracetamol"];
+    }
+    return [term];
+  }).map((group) => group.filter((term, index, list) => list.indexOf(term) === index));
   const fields = [
     "brand_name",
     "generic_name",
@@ -52,8 +61,8 @@ export const buildOpenFdaSearchQuery = (query: string) => {
     "active_ingredients.strength",
     "dosage_form",
   ];
-  return terms
-    .map((term) => `(${fields.map((field) => `${field}:${term}*`).join(" OR ")})`)
+  return termGroups
+    .map((group) => `(${group.flatMap((term) => fields.map((field) => `${field}:${term}*`)).join(" OR ")})`)
     .join(" AND ");
 };
 

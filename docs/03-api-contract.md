@@ -257,14 +257,14 @@ Sprint 6 jobs retry punch processing and interrupted approvals, auto-close overd
 | POST/GET | `/visits/:id/triage` · `/encounters/:id/vitals` · `/patients/:id/vitals` | NU DR | EWS from currently effective approved policy; HIGH creates a nursing task and in-app alert |
 | GET/POST/PATCH | `/ews-policies` · `/ews-policies/:id` | clinical read / HA | versioned governance-approved parameter rules |
 | GET/POST | `/outpatient-tasks?status=OPEN,ACKNOWLEDGED` · `/outpatient-tasks/:id/acknowledge` · `/resolve` | NU DR | high-band EWS worklist; filters chart- and unit-inaccessible tasks before applying the result limit |
-| POST/DELETE | `/encounters/:id/diagnoses` · `/encounters/:id/diagnoses/:diagnosisId` · GET `/icd11/search?q=` | DR | diagnoses retain `ICD-10` or `ICD-11`; ICD-11 codes are verified with WHO codeinfo |
+| POST/DELETE | `/encounters/:id/diagnoses` · `/encounters/:id/diagnoses/:diagnosisId` · GET `/icd11/search?q=` | DR | diagnoses retain `ICD-10` or `ICD-11`; ICD-11 codes are verified with WHO CodeInfo or an exact WHO search result |
 | POST/PATCH | `/encounters/:id/orders` · `/orders/:id/status` · POST `/orders/:id/cancel` · `/orders/:id/payment-clearance` | DR + performing department; cashier/billing for clearance | safety checks; coded overrides are audited; payment-required orders cannot proceed before authorized clearance |
-| GET/POST/PATCH | `/drugs` · `/drugs/:id` · `/drugs/import` | PH HA | EML/NHIS import supports dry-run and duplicate reporting |
+| GET/POST/PATCH | `/medicines` · `/medicines/:id` · `/investigations` · `/investigations/:id` · `/procedures` · `/procedures/:id` | DR / HA | OPD order/prescription catalogs (G-DRG/coding, tariffs, coverage) managed from setup |
 | GET/POST/PATCH | `/drug-interactions` · `/drug-interactions/:id` | PH HA | major and contraindicated interactions are hard stops |
 | POST/GET | `/encounters/:id/prescriptions` · `/prescriptions/:id` · POST `/prescriptions/:id/issue` · `/cancel` | DR / PH | safety alerts and override reasons are audited; issue/cancel transitions update the linked medication order atomically; expiry job changes elapsed prescriptions to `EXPIRED` |
 | POST | `/encounters/:id/disposition` | DR | ADMITTED creates a bed request; REFERRED_OUT requires an outgoing referral; FOLLOW_UP requires a date |
 | POST/GET | `/encounters/:id/referrals` · `/referrals/:id` · `/encounters/:id/medical-certificates` · `/medical-certificates/:id` | DR | print view includes certificate verification code |
-| GET/POST | `/icd10?q=` · `/icd10/import` · `/drugs?q=` · `/lab-investigations?q=` | DR / HA | ICD-10 import upserts by code; formulary import skips duplicates; use only licensed ICD-10 source data |
+| GET/POST | `/icd10?q=` · `/icd10/import` · `/medicines?q=` · `/investigations?q=` · `/procedures?q=` | DR / HA | ICD-10 import upserts by code; order and medicine pickers resolve from managed catalog tables |
 
 ### Laboratory — Sprint 11
 

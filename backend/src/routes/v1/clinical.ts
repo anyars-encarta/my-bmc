@@ -15,6 +15,8 @@ import {
   ewsPolicy,
   encounter,
   icd10Code,
+  investigation,
+  medicine,
   medicalCertificate,
   notification,
   orgUnit,
@@ -23,6 +25,7 @@ import {
   patientAllergy,
   prescription,
   prescriptionItem,
+  procedureCatalog,
   referral,
   serviceItem,
   staff,
@@ -34,8 +37,6 @@ import {
 import { ApiError, badRequest, conflict, forbidden, notFound, validationError } from "../../lib/errors.js";
 import { calculateEws, evaluateDrugSafety, ewsRulesSchema } from "../../lib/clinicalSafety.js";
 import { findIcd11Code, searchIcd11 } from "../../lib/icd11.js";
-import { searchLabInvestigations } from "../../lib/lab-investigations.js";
-import { searchOpenFdaMedications } from "../../lib/open-fda.js";
 import { assertChartAccess, patientActor } from "../../lib/patientAccess.js";
 import { parsePresent } from "../../lib/patientHttp.js";
 import { requireAnyRole } from "../../lib/platform.js";
@@ -66,6 +67,10 @@ const overrideMap = (overrides: Array<{ code: string; reason: string }>) =>
 const listLimit = (value: unknown, fallback = 20) => {
   const parsed = Number(value);
   return Number.isInteger(parsed) && parsed > 0 ? Math.min(parsed, 100) : fallback;
+};
+const listPage = (value: unknown, fallback = 1) => {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
 };
 const requestId = (req: Request, key: string) => {
   const value = req.params[key];
@@ -340,6 +345,7 @@ const noteAmendmentSchema = z.object({
 });
 const diagnosisSchema = z.object({
   icd10Code: z.string().trim().min(1).max(10),
+  icd11SearchTerm: optionalText(128),
   codeSystem: z.enum(["ICD-10", "ICD-11"]).default("ICD-10"),
   diagnosisType: z.enum(["PRIMARY", "SECONDARY", "DIFFERENTIAL"]).default("SECONDARY"),
   certainty: z.enum(["PROVISIONAL", "CONFIRMED", "RULED_OUT"]).default("PROVISIONAL"),
@@ -397,7 +403,249 @@ router.get("/lab-investigations", requireAnyRole(CLINICAL_READ), async (req, res
   try {
     const q = String(req.query.q ?? "").trim();
     if (q.length < 2) throw validationError("Enter at least 2 characters to search.", "SEARCH_TOO_SHORT");
-    res.json({ data: searchLabInvestigations(q, listLimit(req.query.limit, 20)) });
+    const rows = await db.select({
+      id: investigation.id,
+      gDrg: investigation.gDrg,
+      name: investigation.name,
+      covered: investigation.covered,
+      nhisTariff: investigation.nhisTariff,
+      topup: investigation.topup,
+      selfTariff: investigation.selfTariff,
+    }).from(investigation).where(and(
+      eq(investigation.active, true),
+      or(ilike(investigation.gDrg, `%${q}%`), ilike(investigation.name, `%${q}%`)),
+    )).orderBy(asc(investigation.name)).limit(listLimit(req.query.limit, 20));
+    res.json({ data: rows });
+  } catch (error) { next(error); }
+});
+
+const tariffValue = z.coerce.number().min(0).max(10_000_000).nullish()
+  .transform((value) => value === null || value === undefined ? null : String(value));
+const investigationSchema = z.object({
+  gDrg: z.string().trim().min(1).max(30),
+  name: z.string().trim().min(1).max(200),
+  covered: z.boolean().default(false),
+  nhisTariff: tariffValue,
+  topup: tariffValue,
+  selfTariff: tariffValue,
+  active: z.boolean().default(true),
+});
+const procedureSchema = investigationSchema;
+const medicineSchema = z.object({
+  code: z.string().trim().min(1).max(30),
+  name: z.string().trim().min(1).max(200),
+  brand: optionalText(200),
+  covered: z.boolean().default(false),
+  nhisTariff: tariffValue,
+  topup: tariffValue,
+  selfTariff: tariffValue,
+  active: z.boolean().default(true),
+});
+
+router.get("/investigations", requireAnyRole(CLINICAL_READ), async (req, res, next) => {
+  try {
+    const q = String(req.query.q ?? "").trim();
+    const page = listPage(req.query.page, 1);
+    const limit = listLimit(req.query.limit, 30);
+    const active = req.query.active === "false"
+      ? false
+      : req.query.active === "all"
+        ? null
+        : true;
+    const where = q.length >= 2
+      ? and(
+        active === null ? undefined : eq(investigation.active, active),
+        or(ilike(investigation.gDrg, `%${q}%`), ilike(investigation.name, `%${q}%`)),
+      )
+      : active === null
+        ? undefined
+        : eq(investigation.active, active);
+    const [rows, totalRows] = await Promise.all([
+      db.select().from(investigation).where(where).orderBy(asc(investigation.name)).limit(limit).offset((page - 1) * limit),
+      db.select({ total: sql<number>`count(*)`.mapWith(Number) }).from(investigation).where(where),
+    ]);
+    const total = totalRows[0]?.total ?? 0;
+    res.json({
+      data: rows,
+      pagination: {
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+        hasMore: page * limit < total,
+      },
+    });
+  } catch (error) { next(error); }
+});
+router.get("/investigations/:id", requireAnyRole(CLINICAL_READ), async (req, res, next) => {
+  try {
+    const id = requestId(req, "id");
+    const [row] = await db.select().from(investigation).where(eq(investigation.id, id)).limit(1);
+    if (!row) throw notFound("Investigation not found.", "INVESTIGATION_NOT_FOUND");
+    res.json({ data: row });
+  } catch (error) { next(error); }
+});
+router.post("/investigations", requireAnyRole(ADMIN), async (req, res, next) => {
+  try {
+    const payload = parseBody(investigationSchema, req.body);
+    const [created] = await db.insert(investigation).values(payload).returning();
+    res.status(201).json({ data: created });
+  } catch (error) { next(error); }
+});
+router.patch("/investigations/:id", requireAnyRole(ADMIN), async (req, res, next) => {
+  try {
+    const id = requestId(req, "id");
+    const payload = parsePresent(investigationSchema.shape, req.body);
+    if (Object.keys(payload).length === 0) throw validationError("Provide at least one investigation field to update.", "PATCH_EMPTY");
+    const [updated] = await db.update(investigation).set(payload).where(eq(investigation.id, id)).returning();
+    if (!updated) throw notFound("Investigation not found.", "INVESTIGATION_NOT_FOUND");
+    res.json({ data: updated });
+  } catch (error) { next(error); }
+});
+router.delete("/investigations/:id", requireAnyRole(ADMIN), async (req, res, next) => {
+  try {
+    const id = requestId(req, "id");
+    const [deleted] = await db.delete(investigation).where(eq(investigation.id, id)).returning({ id: investigation.id });
+    if (!deleted) throw notFound("Investigation not found.", "INVESTIGATION_NOT_FOUND");
+    res.json({ data: { id: deleted.id } });
+  } catch (error) { next(error); }
+});
+
+router.get("/procedures", requireAnyRole(CLINICAL_READ), async (req, res, next) => {
+  try {
+    const q = String(req.query.q ?? "").trim();
+    const page = listPage(req.query.page, 1);
+    const limit = listLimit(req.query.limit, 30);
+    const active = req.query.active === "false"
+      ? false
+      : req.query.active === "all"
+        ? null
+        : true;
+    const where = q.length >= 2
+      ? and(
+        active === null ? undefined : eq(procedureCatalog.active, active),
+        or(ilike(procedureCatalog.gDrg, `%${q}%`), ilike(procedureCatalog.name, `%${q}%`)),
+      )
+      : active === null
+        ? undefined
+        : eq(procedureCatalog.active, active);
+    const [rows, totalRows] = await Promise.all([
+      db.select().from(procedureCatalog).where(where).orderBy(asc(procedureCatalog.name)).limit(limit).offset((page - 1) * limit),
+      db.select({ total: sql<number>`count(*)`.mapWith(Number) }).from(procedureCatalog).where(where),
+    ]);
+    const total = totalRows[0]?.total ?? 0;
+    res.json({
+      data: rows,
+      pagination: {
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+        hasMore: page * limit < total,
+      },
+    });
+  } catch (error) { next(error); }
+});
+router.get("/procedures/:id", requireAnyRole(CLINICAL_READ), async (req, res, next) => {
+  try {
+    const id = requestId(req, "id");
+    const [row] = await db.select().from(procedureCatalog).where(eq(procedureCatalog.id, id)).limit(1);
+    if (!row) throw notFound("Procedure not found.", "PROCEDURE_NOT_FOUND");
+    res.json({ data: row });
+  } catch (error) { next(error); }
+});
+router.post("/procedures", requireAnyRole(ADMIN), async (req, res, next) => {
+  try {
+    const payload = parseBody(procedureSchema, req.body);
+    const [created] = await db.insert(procedureCatalog).values(payload).returning();
+    res.status(201).json({ data: created });
+  } catch (error) { next(error); }
+});
+router.patch("/procedures/:id", requireAnyRole(ADMIN), async (req, res, next) => {
+  try {
+    const id = requestId(req, "id");
+    const payload = parsePresent(procedureSchema.shape, req.body);
+    if (Object.keys(payload).length === 0) throw validationError("Provide at least one procedure field to update.", "PATCH_EMPTY");
+    const [updated] = await db.update(procedureCatalog).set(payload).where(eq(procedureCatalog.id, id)).returning();
+    if (!updated) throw notFound("Procedure not found.", "PROCEDURE_NOT_FOUND");
+    res.json({ data: updated });
+  } catch (error) { next(error); }
+});
+router.delete("/procedures/:id", requireAnyRole(ADMIN), async (req, res, next) => {
+  try {
+    const id = requestId(req, "id");
+    const [deleted] = await db.delete(procedureCatalog).where(eq(procedureCatalog.id, id)).returning({ id: procedureCatalog.id });
+    if (!deleted) throw notFound("Procedure not found.", "PROCEDURE_NOT_FOUND");
+    res.json({ data: { id: deleted.id } });
+  } catch (error) { next(error); }
+});
+
+router.get("/medicines", requireAnyRole(CLINICAL_READ), async (req, res, next) => {
+  try {
+    const q = String(req.query.q ?? "").trim();
+    const page = listPage(req.query.page, 1);
+    const limit = listLimit(req.query.limit, 30);
+    const active = req.query.active === "false"
+      ? false
+      : req.query.active === "all"
+        ? null
+        : true;
+    const where = q.length >= 2
+      ? and(
+        active === null ? undefined : eq(medicine.active, active),
+        or(ilike(medicine.code, `%${q}%`), ilike(medicine.name, `%${q}%`), ilike(medicine.brand, `%${q}%`)),
+      )
+      : active === null
+        ? undefined
+        : eq(medicine.active, active);
+    const [rows, totalRows] = await Promise.all([
+      db.select().from(medicine).where(where).orderBy(asc(medicine.name)).limit(limit).offset((page - 1) * limit),
+      db.select({ total: sql<number>`count(*)`.mapWith(Number) }).from(medicine).where(where),
+    ]);
+    const total = totalRows[0]?.total ?? 0;
+    res.json({
+      data: rows,
+      pagination: {
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+        hasMore: page * limit < total,
+      },
+    });
+  } catch (error) { next(error); }
+});
+router.get("/medicines/:id", requireAnyRole(CLINICAL_READ), async (req, res, next) => {
+  try {
+    const id = requestId(req, "id");
+    const [row] = await db.select().from(medicine).where(eq(medicine.id, id)).limit(1);
+    if (!row) throw notFound("Medicine not found.", "MEDICINE_NOT_FOUND");
+    res.json({ data: row });
+  } catch (error) { next(error); }
+});
+router.post("/medicines", requireAnyRole(ADMIN), async (req, res, next) => {
+  try {
+    const payload = parseBody(medicineSchema, req.body);
+    const [created] = await db.insert(medicine).values(payload).returning();
+    res.status(201).json({ data: created });
+  } catch (error) { next(error); }
+});
+router.patch("/medicines/:id", requireAnyRole(ADMIN), async (req, res, next) => {
+  try {
+    const id = requestId(req, "id");
+    const payload = parsePresent(medicineSchema.shape, req.body);
+    if (Object.keys(payload).length === 0) throw validationError("Provide at least one medicine field to update.", "PATCH_EMPTY");
+    const [updated] = await db.update(medicine).set(payload).where(eq(medicine.id, id)).returning();
+    if (!updated) throw notFound("Medicine not found.", "MEDICINE_NOT_FOUND");
+    res.json({ data: updated });
+  } catch (error) { next(error); }
+});
+router.delete("/medicines/:id", requireAnyRole(ADMIN), async (req, res, next) => {
+  try {
+    const id = requestId(req, "id");
+    const [deleted] = await db.delete(medicine).where(eq(medicine.id, id)).returning({ id: medicine.id });
+    if (!deleted) throw notFound("Medicine not found.", "MEDICINE_NOT_FOUND");
+    res.json({ data: { id: deleted.id } });
   } catch (error) { next(error); }
 });
 
@@ -950,7 +1198,7 @@ router.post("/encounters/:id/diagnoses", requireAnyRole(DOCTORS), async (req, re
     const payload = parseBody(diagnosisSchema, req.body);
     let resolvedCode: { code: string; description: string } | null;
     if (payload.codeSystem === "ICD-11") {
-      const code = await findIcd11Code(payload.icd10Code);
+      const code = await findIcd11Code(payload.icd10Code, payload.icd11SearchTerm ?? payload.icd10Code);
       resolvedCode = code ? { code: code.code, description: code.description } : null;
     } else {
       const [code] = await db.select().from(icd10Code)
@@ -1101,7 +1349,6 @@ router.post("/encounters/:id/orders", requireAnyRole(DOCTORS), async (req, res, 
     const [visitRow] = await db.select().from(visit).where(eq(visit.id, record.visitId)).limit(1);
     if (!visitRow) throw notFound("Visit not found.", "VISIT_NOT_FOUND");
     const clinician = await actorStaff(req);
-    await ensureLicence(clinician.id);
     const [created] = await db.insert(clinicalOrder).values({
       orderNo: `ORD-${randomUUID().replace(/-/g, "").slice(0, 12)}`,
       encounterId,
@@ -1288,102 +1535,20 @@ router.get("/drugs", requireAnyRole(PHARMACY_READ), async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
-const openFdaSearchSchema = z.object({
-  q: z.string().trim().min(2).max(128),
-  limit: z.coerce.number().int().min(1).max(20).optional(),
-});
-
-const normalizeDrugText = (value: string | null | undefined) =>
-  (value ?? "").trim().toLocaleLowerCase().replace(/\s+/g, " ");
-
-const normalizeDrugStrength = (value: string | null | undefined) =>
-  (value ?? "").trim().toLocaleLowerCase().replace(/\s*\/\s*1\b/g, "").replace(/[^a-z0-9.]/g, "");
-
-const mapOpenFdaForm = (dosageForm: string | null) => {
-  const form = (dosageForm ?? "").toLocaleUpperCase();
-  if (form.includes("TABLET")) return "TABLET";
-  if (form.includes("CAPSULE")) return "CAPSULE";
-  if (form.includes("SYRUP")) return "SYRUP";
-  if (form.includes("SUSPENSION")) return "SUSPENSION";
-  if (/INTRAVENOUS.*(SOLUTION|FLUID)|(SOLUTION|FLUID).*INTRAVENOUS/.test(form)) return "IV_FLUID";
-  if (form.includes("INJECTION") || form.includes("INJECTABLE")) return "INJECTION";
-  if (form.includes("CREAM")) return "CREAM";
-  if (form.includes("OINTMENT")) return "OINTMENT";
-  if (form.includes("DROP")) return "DROPS";
-  if (form.includes("INHALER") || form.includes("AEROSOL") || form.includes("INHALATION")) return "INHALER";
-  if (form.includes("SUPPOSITORY")) return "SUPPOSITORY";
-  return null;
-};
-
-const normalizeDrugRoute = (value: string | null | undefined) => {
-  const route = (value ?? "").toLocaleUpperCase();
-  if (/\bORAL\b|\bBY MOUTH\b|\bPO\b/.test(route)) return "ORAL";
-  if (/\bIV\b|INTRAVENOUS/.test(route)) return "IV";
-  if (/\bIM\b|INTRAMUSCULAR/.test(route)) return "IM";
-  if (/SUBCUT|SUB-Q|\bSC\b/.test(route)) return "SC";
-  if (/TOPICAL|CUTANEOUS/.test(route)) return "TOPICAL";
-  if (/INHALATION|RESPIRATORY/.test(route)) return "INHALATION";
-  if (/OPHTHALMIC/.test(route)) return "OPHTHALMIC";
-  if (/OTIC/.test(route)) return "OTIC";
-  return route.trim();
-};
-
 router.get("/medications/search", requireAnyRole(CLINICAL_READ), async (req, res, next) => {
   try {
-    const parsed = openFdaSearchSchema.safeParse({ q: req.query.q, limit: req.query.limit });
+    const parsed = z.object({
+      q: z.string().trim().min(2).max(128),
+      limit: z.coerce.number().int().min(1).max(20).optional(),
+    }).safeParse({ q: req.query.q, limit: req.query.limit });
     if (!parsed.success) {
-      throw badRequest("Invalid medication search parameters.", "OPEN_FDA_QUERY_INVALID", parsed.error.flatten());
+      throw badRequest("Invalid medication search parameters.", "MEDICATION_QUERY_INVALID", parsed.error.flatten());
     }
-
-    const results = await searchOpenFdaMedications(parsed.data.q, parsed.data.limit ?? 8);
-    const genericNames = Array.from(new Set(results
-      .map((item) => normalizeDrugText(item.genericName))
-      .filter(Boolean)));
-    const brandNames = Array.from(new Set(results
-      .map((item) => normalizeDrugText(item.name))
-      .filter(Boolean)));
-    const nameConditions = [];
-    if (genericNames.length) nameConditions.push(inArray(sql<string>`lower(${drug.genericName})`, genericNames));
-    if (brandNames.length) nameConditions.push(inArray(sql<string>`lower(${drug.brandName})`, brandNames));
-
-    const localDrugs = nameConditions.length
-      ? await db.select({
-        id: drug.id,
-        genericName: drug.genericName,
-        brandName: drug.brandName,
-        form: drug.form,
-        strengthText: drug.strengthText,
-        defaultRoute: drug.defaultRoute,
-      }).from(drug).where(and(eq(drug.active, true), or(...nameConditions)))
-      : [];
-
-    const usedDrugIds = new Set<string>();
-    const matched = results.flatMap((item) => {
-      const form = mapOpenFdaForm(item.dosageForm);
-      if (!form) return [];
-      const match = localDrugs.find((candidate) => {
-        const nameMatches = normalizeDrugText(candidate.genericName) === normalizeDrugText(item.genericName) ||
-          normalizeDrugText(candidate.brandName) === normalizeDrugText(item.name);
-        const route = normalizeDrugRoute(item.route);
-        const localRoute = normalizeDrugRoute(candidate.defaultRoute);
-        return nameMatches && candidate.form === form &&
-          normalizeDrugStrength(candidate.strengthText) === normalizeDrugStrength(item.dose) &&
-          (!route || !localRoute || route === localRoute);
-      });
-      if (!match || usedDrugIds.has(match.id)) return [];
-      usedDrugIds.add(match.id);
-      return [{
-        id: match.id,
-        name: item.name,
-        genericName: item.genericName ?? match.genericName,
-        productNdc: item.productNdc,
-        dosageForm: item.dosageForm,
-        labelerName: item.labelerName,
-        route: match.defaultRoute ?? item.route,
-        dose: item.dose,
-      }];
-    });
-    res.json({ data: matched.slice(0, parsed.data.limit ?? 8) });
+    const rows = await db.select().from(medicine).where(and(
+      eq(medicine.active, true),
+      or(ilike(medicine.code, `%${parsed.data.q}%`), ilike(medicine.name, `%${parsed.data.q}%`), ilike(medicine.brand, `%${parsed.data.q}%`)),
+    )).orderBy(asc(medicine.name)).limit(parsed.data.limit ?? 8);
+    res.json({ data: rows });
   } catch (error) { next(error); }
 });
 
@@ -1545,9 +1710,9 @@ router.post("/encounters/:id/prescriptions", requireAnyRole(DOCTORS), async (req
     const clinician = await actorStaff(req);
     const licence = await ensureLicence(clinician.id);
     const visitRow = await loadVisit(req, record.visitId);
-    const drugRows = await db.select().from(drug)
-      .where(and(eq(drug.active, true), inArray(drug.id, payload.items.map((item) => item.drugId))));
-    if (drugRows.length !== new Set(payload.items.map((item) => item.drugId)).size) {
+    const medicineRows = await db.select().from(medicine)
+      .where(and(eq(medicine.active, true), inArray(medicine.id, payload.items.map((item) => item.drugId))));
+    if (medicineRows.length !== new Set(payload.items.map((item) => item.drugId)).size) {
       throw validationError("One or more selected medicines are inactive or unavailable.", "PRESCRIPTION_DRUG_INVALID");
     }
     const allergies = await db.select({
@@ -1558,49 +1723,49 @@ router.post("/encounters/:id/prescriptions", requireAnyRole(DOCTORS), async (req
       eq(patientAllergy.patientId, record.patientId),
       eq(patientAllergy.status, "ACTIVE"),
     ));
-    const activeMedicationRows = await db.select({ genericName: drug.genericName })
+    const activeMedicationRows = await db.select({ genericName: medicine.name })
       .from(prescriptionItem)
       .innerJoin(prescription, eq(prescription.id, prescriptionItem.prescriptionId))
-      .innerJoin(drug, eq(drug.id, prescriptionItem.drugId))
+      .innerJoin(medicine, eq(medicine.id, prescriptionItem.drugId))
       .where(and(eq(prescription.patientId, record.patientId), inArray(prescription.status, ["ISSUED", "PARTIALLY_DISPENSED"])));
     const alerts: Array<{ code: string; severity: "STOP" | "WARN"; message: string }> = [];
     for (const prescribed of payload.items) {
-      const itemDrug = drugRows.find((candidate) => candidate.id === prescribed.drugId);
-      if (!itemDrug) continue;
+      const itemMedicine = medicineRows.find((candidate) => candidate.id === prescribed.drugId);
+      if (!itemMedicine) continue;
       const interactingGenerics = Array.from(new Set([
         ...activeMedicationRows.map((item) => item.genericName.toLocaleLowerCase()),
         ...payload.items
-          .filter((other) => other.drugId !== itemDrug.id)
-          .map((other) => drugRows.find((candidate) => candidate.id === other.drugId)?.genericName.toLocaleLowerCase())
+          .filter((other) => other.drugId !== itemMedicine.id)
+          .map((other) => medicineRows.find((candidate) => candidate.id === other.drugId)?.name.toLocaleLowerCase())
           .filter((name): name is string => Boolean(name)),
       ]));
       const interactions = interactingGenerics.length
         ? await db.select().from(drugInteraction).where(or(
-          and(eq(sql<string>`lower(${drugInteraction.genericA})`, itemDrug.genericName.toLocaleLowerCase()),
+          and(eq(sql<string>`lower(${drugInteraction.genericA})`, itemMedicine.name.toLocaleLowerCase()),
             inArray(sql<string>`lower(${drugInteraction.genericB})`, interactingGenerics)),
-          and(eq(sql<string>`lower(${drugInteraction.genericB})`, itemDrug.genericName.toLocaleLowerCase()),
+          and(eq(sql<string>`lower(${drugInteraction.genericB})`, itemMedicine.name.toLocaleLowerCase()),
             inArray(sql<string>`lower(${drugInteraction.genericA})`, interactingGenerics)),
         ))
         : [];
       alerts.push(...evaluateDrugSafety({
-        drug: { id: itemDrug.id, genericName: itemDrug.genericName },
+        drug: { id: itemMedicine.id, genericName: itemMedicine.name },
         allergies,
         activeDrugs: interactingGenerics,
         interactions,
       }));
-      if (activeMedicationRows.some((active) => active.genericName.toLocaleLowerCase() === itemDrug.genericName.toLocaleLowerCase())) {
+      if (activeMedicationRows.some((active) => active.genericName.toLocaleLowerCase() === itemMedicine.name.toLocaleLowerCase())) {
         alerts.push({
-          code: `DUPLICATE_MEDICATION_${itemDrug.id}`,
+          code: `DUPLICATE_MEDICATION_${itemMedicine.id}`,
           severity: "STOP",
-          message: `${itemDrug.genericName} is already on an active prescription.`,
+          message: `${itemMedicine.name} is already on an active prescription.`,
         });
       }
     }
     const reasons = recordSafetyOverrides(alerts, payload.overrides);
     const items = payload.items.map((item) => {
-      const matchingDrug = drugRows.find((candidate) => candidate.id === item.drugId);
-      const alert = alerts.find((candidate) => matchingDrug &&
-        candidate.message.toLocaleLowerCase().includes(matchingDrug.genericName.toLocaleLowerCase()));
+      const matchingMedicine = medicineRows.find((candidate) => candidate.id === item.drugId);
+      const alert = alerts.find((candidate) => matchingMedicine &&
+        candidate.message.toLocaleLowerCase().includes(matchingMedicine.name.toLocaleLowerCase()));
       return {
         ...item,
         alertOverrideReason: alert ? reasons.get(alert.code) ?? null : null,

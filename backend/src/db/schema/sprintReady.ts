@@ -1174,6 +1174,55 @@ export const medicalCertificate = pgTable("medical_certificate", {
 export type MedicalCertificate = typeof medicalCertificate.$inferSelect;
 export type NewMedicalCertificate = typeof medicalCertificate.$inferInsert;
 
+export const investigation = pgTable("investigation", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  gDrg: varchar("g_drg", { length: 30 }).notNull(),
+  name: varchar("name", { length: 200 }).notNull(),
+  covered: boolean("covered").default(false).notNull(),
+  nhisTariff: numeric("nhis_tariff", { precision: 12, scale: 2 }),
+  topup: numeric("topup", { precision: 12, scale: 2 }),
+  selfTariff: numeric("self_tariff", { precision: 12, scale: 2 }),
+  active: boolean("active").default(true).notNull(),
+}, (table) => ({
+  gDrgUnique: uniqueIndex("investigation_g_drg_uq").on(sql`lower(${table.gDrg})`),
+}));
+
+export type Investigation = typeof investigation.$inferSelect;
+export type NewInvestigation = typeof investigation.$inferInsert;
+
+export const procedureCatalog = pgTable("procedure_catalog", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  gDrg: varchar("g_drg", { length: 30 }).notNull(),
+  name: varchar("name", { length: 200 }).notNull(),
+  covered: boolean("covered").default(false).notNull(),
+  nhisTariff: numeric("nhis_tariff", { precision: 12, scale: 2 }),
+  topup: numeric("topup", { precision: 12, scale: 2 }),
+  selfTariff: numeric("self_tariff", { precision: 12, scale: 2 }),
+  active: boolean("active").default(true).notNull(),
+}, (table) => ({
+  gDrgUnique: uniqueIndex("procedure_catalog_g_drg_uq").on(sql`lower(${table.gDrg})`),
+}));
+
+export type ProcedureCatalog = typeof procedureCatalog.$inferSelect;
+export type NewProcedureCatalog = typeof procedureCatalog.$inferInsert;
+
+export const medicine = pgTable("medicine", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  code: varchar("code", { length: 30 }).notNull(),
+  name: varchar("name", { length: 200 }).notNull(),
+  brand: varchar("brand", { length: 200 }),
+  covered: boolean("covered").default(false).notNull(),
+  nhisTariff: numeric("nhis_tariff", { precision: 12, scale: 2 }),
+  topup: numeric("topup", { precision: 12, scale: 2 }),
+  selfTariff: numeric("self_tariff", { precision: 12, scale: 2 }),
+  active: boolean("active").default(true).notNull(),
+}, (table) => ({
+  codeUnique: uniqueIndex("medicine_code_uq").on(sql`lower(${table.code})`),
+}));
+
+export type Medicine = typeof medicine.$inferSelect;
+export type NewMedicine = typeof medicine.$inferInsert;
+
 export const drug = pgTable("drug", {
   id: uuid("id").primaryKey().defaultRandom(),
   genericName: varchar("generic_name", { length: 200 }).notNull(),

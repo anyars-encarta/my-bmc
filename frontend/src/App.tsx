@@ -60,6 +60,24 @@ import { QueueBoardPage } from "./pages/appointments/queue";
 import { PublicQueuePage } from "./pages/appointments/public-queue";
 import { ChargeMasterPage } from "./pages/charge-master";
 import {
+  InvestigationCreate,
+  InvestigationEdit,
+  InvestigationList,
+  InvestigationShow,
+} from "./pages/investigations";
+import {
+  ProcedureCreate,
+  ProcedureEdit,
+  ProcedureList,
+  ProcedureShow,
+} from "./pages/procedures";
+import {
+  MedicineCreate,
+  MedicineEdit,
+  MedicineList,
+  MedicineShow,
+} from "./pages/medicines";
+import {
   BREAK_GLASS_REVIEW_READ_ROLES,
   PATIENT_EDIT_ROLES,
   PATIENT_IDENTIFY_ROLES,
@@ -371,6 +389,24 @@ function App() {
                       <Route path="patient-duplicates" element={<WorkforceRoleGate allowedRoles={PATIENT_MERGE_ROLES}><PatientDuplicatesPage /></WorkforceRoleGate>} />
                       <Route path="appointments" element={<WorkforceRoleGate allowedRoles={["super_admin", "hospital_admin", "unit_manager", "roster_officer", "registrar", "records_officer", "cashier", "billing_officer", "doctor", "nurse", "midwife"]}><AppointmentsPage /></WorkforceRoleGate>} />
                       <Route path="clinical" element={<WorkforceRoleGate allowedRoles={["super_admin", "hospital_admin", "doctor", "nurse", "midwife", "pharmacist", "lab_scientist", "radiographer"]}><Suspense fallback={<RouteLoading label="Loading OPD workbench..." />}><ClinicalPage /></Suspense></WorkforceRoleGate>} />
+                      <Route path="investigations">
+                        <Route index element={<WorkforceRoleGate allowedRoles={["super_admin", "hospital_admin"]}><InvestigationList /></WorkforceRoleGate>} />
+                        <Route path="create" element={<WorkforceRoleGate allowedRoles={["super_admin", "hospital_admin"]}><InvestigationCreate /></WorkforceRoleGate>} />
+                        <Route path="edit/:id" element={<WorkforceRoleGate allowedRoles={["super_admin", "hospital_admin"]}><InvestigationEdit /></WorkforceRoleGate>} />
+                        <Route path="show/:id" element={<WorkforceRoleGate allowedRoles={["super_admin", "hospital_admin"]}><InvestigationShow /></WorkforceRoleGate>} />
+                      </Route>
+                      <Route path="procedures">
+                        <Route index element={<WorkforceRoleGate allowedRoles={["super_admin", "hospital_admin"]}><ProcedureList /></WorkforceRoleGate>} />
+                        <Route path="create" element={<WorkforceRoleGate allowedRoles={["super_admin", "hospital_admin"]}><ProcedureCreate /></WorkforceRoleGate>} />
+                        <Route path="edit/:id" element={<WorkforceRoleGate allowedRoles={["super_admin", "hospital_admin"]}><ProcedureEdit /></WorkforceRoleGate>} />
+                        <Route path="show/:id" element={<WorkforceRoleGate allowedRoles={["super_admin", "hospital_admin"]}><ProcedureShow /></WorkforceRoleGate>} />
+                      </Route>
+                      <Route path="medicines">
+                        <Route index element={<WorkforceRoleGate allowedRoles={["super_admin", "hospital_admin"]}><MedicineList /></WorkforceRoleGate>} />
+                        <Route path="create" element={<WorkforceRoleGate allowedRoles={["super_admin", "hospital_admin"]}><MedicineCreate /></WorkforceRoleGate>} />
+                        <Route path="edit/:id" element={<WorkforceRoleGate allowedRoles={["super_admin", "hospital_admin"]}><MedicineEdit /></WorkforceRoleGate>} />
+                        <Route path="show/:id" element={<WorkforceRoleGate allowedRoles={["super_admin", "hospital_admin"]}><MedicineShow /></WorkforceRoleGate>} />
+                      </Route>
                       <Route path="queue-board" element={<WorkforceRoleGate allowedRoles={["super_admin", "hospital_admin", "unit_manager", "roster_officer", "registrar", "records_officer", "cashier", "billing_officer", "doctor", "nurse", "midwife"]}><QueueBoardPage /></WorkforceRoleGate>} />
                       <Route path="charge-master" element={<WorkforceRoleGate allowedRoles={["super_admin", "hospital_admin", "cashier", "billing_officer"]}><ChargeMasterPage /></WorkforceRoleGate>} />
                       <Route path="break-glass-review" element={<WorkforceRoleGate allowedRoles={BREAK_GLASS_REVIEW_READ_ROLES}><BreakGlassReviewPage /></WorkforceRoleGate>} />

@@ -232,6 +232,13 @@
       "when": 1795076499000,
       "tag": "0032_opd_visit_encounter_count_reconcile",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1795857600000,
+      "tag": "0033_clinical_catalogs",
+      "breakpoints": true
     }
   ]
 }

@@ -431,13 +431,13 @@ The OPD diagnosis search uses the WHO ICD-11 MMS API. Configure `ICD_API_CLIENT_
 `ICD_API_CLIENT_SECRET`, and `ICD_API_RELEASE_VERSION`; `ICD_API_LANGUAGE` defaults to `en`,
 and `ICD_API_TIMEOUT_MS` defaults to `8000` and is capped at `30000` ms. Diagnosis records
 retain their coding system (`ICD-10` or `ICD-11`); ICD-11 selections are checked against WHO
-code information before they are saved. Apply migrations `0029_icd11_diagnosis_code_system.sql`
+CodeInfo, with an exact search-result fallback when CodeInfo does not recognize a valid selection. Apply migrations `0029_icd11_diagnosis_code_system.sql`
 and `0030_opd_review_hardening.sql` before deploying.
 
-The OPD prescription picker searches the OpenFDA NDC API. `OPEN_FDA_API_KEY` is optional;
-`OPEN_FDA_API_TIMEOUT_MS` defaults to `8000` and is bounded to `3000`–`15000` ms. Results are
-selectable only when their name, dosage form, and strength match an active local drug record,
-so existing allergy and interaction checks continue to use the curated prescribing catalog.
+The OPD setup tab manages `medicines`, `investigations`, and `procedures` reference tables.
+The Doctor workbench medicine picker reads from `medicines`, while lab/procedure order pickers
+read from `investigations` and `procedures`; prescribing safety checks continue to use the
+curated interaction catalog.
 
 ### 2.5 Encounter / OPD tables (V14)
 
