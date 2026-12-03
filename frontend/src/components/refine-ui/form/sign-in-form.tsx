@@ -5,6 +5,7 @@ import { useState } from "react";
 import { AlertCircle, CircleHelp } from "lucide-react";
 
 import { InputPassword } from "@/components/refine-ui/form/input-password";
+import { ThemeToggle } from "@/components/refine-ui/theme/theme-toggle";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -75,12 +76,15 @@ export const SignInForm = () => {
   };
 
   return (
-    <div className="auth-shell">
+    <div className={cn("auth-shell", "relative")}>
+      <div className="absolute right-4 top-4 z-20">
+        <ThemeToggle />
+      </div>
       <div className="auth-grid">
         <div className="sign-in-panel">
           <div className="sign-in-mobile-hero sign-in-card-enter lg:hidden">
             <div className="sign-in-mobile-copy">
-              <span className="sign-in-hero-kicker w-fit border-cyan-200/80 bg-cyan-50 text-cyan-700 backdrop-blur-none">
+              <span className="sign-in-brand-kicker">
                 Encarta Hospital Management Suite
               </span>
               <h2 className="sign-in-mobile-title">
@@ -106,7 +110,7 @@ export const SignInForm = () => {
             <CardHeader
               className={cn("px-0", "sign-in-fade-up", "sign-in-delay-1")}
             >
-              <span className="sign-in-hero-kicker w-fit border-cyan-200/80 bg-cyan-50 text-cyan-700 backdrop-blur-none">
+              <span className="sign-in-brand-kicker">
                 Encarta Hospital Management Suite
               </span>
               <CardTitle className="sign-in-title">Sign in</CardTitle>
@@ -187,7 +191,7 @@ export const SignInForm = () => {
                     />
                     <Label
                       htmlFor="remember"
-                      className="sign-in-field-label text-sm font-medium text-slate-700"
+                      className="sign-in-field-label text-sm font-medium"
                     >
                       Remember me
                     </Label>
