@@ -20,6 +20,7 @@ import { EditView, EditViewHeader } from "@/components/refine-ui/views/edit-view
 type MedicineValues = {
   code: string;
   name: string;
+  strength: string | null;
   brand: string | null;
   covered: boolean;
   nhisTariff: string | null;
@@ -37,6 +38,7 @@ export const MedicineEdit = () => {
     defaultValues: {
       code: "",
       name: "",
+      strength: null,
       brand: null,
       covered: false,
       nhisTariff: null,
@@ -54,6 +56,7 @@ export const MedicineEdit = () => {
   const onSubmit: SubmitHandler<MedicineValues> = async (values) => {
     await onFinish({
       ...values,
+      strength: values.strength?.trim() || null,
       brand: values.brand?.trim() || null,
       nhisTariff: toAmount(values.nhisTariff),
       topup: toAmount(values.topup),
@@ -76,6 +79,13 @@ export const MedicineEdit = () => {
           <FormField control={form.control} name="name" rules={{ required: "Name is required" }} render={({ field }) => (
             <FormItem>
               <FormLabel>Name</FormLabel>
+              <FormControl><Input {...field} value={field.value || ""} /></FormControl>
+              <FormMessage />
+            </FormItem>
+          )} />
+          <FormField control={form.control} name="strength" render={({ field }) => (
+            <FormItem>
+              <FormLabel>Strength</FormLabel>
               <FormControl><Input {...field} value={field.value || ""} /></FormControl>
               <FormMessage />
             </FormItem>

@@ -15,6 +15,7 @@ type MedicineRecord = {
   id: string;
   code: string;
   name: string;
+  strength: string | null;
   brand: string | null;
   covered: boolean;
   nhisTariff: string | null;
@@ -52,6 +53,7 @@ export const MedicineList = () => {
     return [
       columnHelper.accessor("code", { id: "code", header: "Code", enableSorting: true }),
       columnHelper.accessor("name", { id: "name", header: "Name", enableSorting: true }),
+      columnHelper.accessor("strength", { id: "strength", header: "Strength", cell: ({ row }) => row.original.strength || "-" }),
       columnHelper.accessor("brand", { id: "brand", header: "Brand", cell: ({ row }) => row.original.brand || "-" }),
       columnHelper.accessor("covered", {
         id: "covered",
@@ -106,7 +108,7 @@ export const MedicineList = () => {
         <Input
           value={searchQuery}
           onChange={(event) => setSearchQuery(event.target.value)}
-          placeholder="Search by code, name, or brand"
+          placeholder="Search by code, name, strength, or brand"
           className="pl-9"
         />
       </div>

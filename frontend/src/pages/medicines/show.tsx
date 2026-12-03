@@ -7,6 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 type MedicineRecord = {
   code: string;
   name: string;
+  strength: string | null;
   brand: string | null;
   covered: boolean;
   nhisTariff: string | null;
@@ -32,6 +33,10 @@ export const MedicineShow = () => {
             <div>
               <h4 className="mb-2 text-sm font-medium">Code</h4>
               <p className="text-sm text-muted-foreground">{record?.code ?? "-"}</p>
+            </div>
+            <div>
+              <h4 className="mb-2 text-sm font-medium">Strength</h4>
+              <p className="text-sm text-muted-foreground">{record?.strength ?? "-"}</p>
             </div>
             <div>
               <h4 className="mb-2 text-sm font-medium">Brand</h4>

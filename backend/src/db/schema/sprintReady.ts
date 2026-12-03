@@ -1210,6 +1210,7 @@ export const medicine = pgTable("medicine", {
   id: uuid("id").primaryKey().defaultRandom(),
   code: varchar("code", { length: 30 }).notNull(),
   name: varchar("name", { length: 200 }).notNull(),
+  strength: varchar("strength", { length: 120 }),
   brand: varchar("brand", { length: 200 }),
   covered: boolean("covered").default(false).notNull(),
   nhisTariff: numeric("nhis_tariff", { precision: 12, scale: 2 }),

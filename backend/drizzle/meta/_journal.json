@@ -239,6 +239,13 @@
       "when": 1795857600000,
       "tag": "0033_clinical_catalogs",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1796313030000,
+      "tag": "0034_medicine_strength_seed_nhia",
+      "breakpoints": true
     }
   ]
 }

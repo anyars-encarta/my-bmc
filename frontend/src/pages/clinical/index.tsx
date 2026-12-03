@@ -110,6 +110,7 @@ type MedicineItem = {
   id: string;
   code: string;
   name: string;
+  strength: string | null;
   brand: string | null;
   covered: boolean;
   nhisTariff: string | null;
@@ -325,7 +326,7 @@ export function ClinicalPage() {
   const [medicines, setMedicines] = useState<MedicineItem[]>([]);
   const [investigationForm, setInvestigationForm] = useState({ gDrg: "", name: "", covered: false, nhisTariff: "", topup: "", selfTariff: "" });
   const [procedureForm, setProcedureForm] = useState({ gDrg: "", name: "", covered: false, nhisTariff: "", topup: "", selfTariff: "" });
-  const [medicineForm, setMedicineForm] = useState({ code: "", name: "", brand: "", covered: false, nhisTariff: "", topup: "", selfTariff: "" });
+  const [medicineForm, setMedicineForm] = useState({ code: "", name: "", strength: "", brand: "", covered: false, nhisTariff: "", topup: "", selfTariff: "" });
   const encounterRequestRef = useRef(0);
   const triageRequestRef = useRef(0);
   const selectionGenerationRef = useRef(0);
@@ -497,6 +498,7 @@ export function ClinicalPage() {
       id: string;
       code: string;
       name: string;
+      strength: string | null;
       brand: string | null;
       covered: boolean;
       nhisTariff: string | null;
@@ -506,7 +508,7 @@ export function ClinicalPage() {
     return result.data.map((row) => ({
       id: row.id,
       label: `${row.code} · ${row.name}`,
-      description: [row.brand, row.covered ? "Covered" : "Not covered", row.nhisTariff ? `NHIS ${row.nhisTariff}` : null].filter(Boolean).join(" · "),
+      description: [row.strength, row.brand, row.covered ? "Covered" : "Not covered", row.nhisTariff ? `NHIS ${row.nhisTariff}` : null].filter(Boolean).join(" · "),
     }));
   }, []);
   const findInvestigations = useCallback(async (term: string): Promise<SearchOption[]> => {
@@ -849,13 +851,14 @@ export function ClinicalPage() {
       method: "POST",
       body: {
         ...medicineForm,
+        strength: medicineForm.strength || null,
         brand: medicineForm.brand || null,
         nhisTariff: medicineForm.nhisTariff ? Number(medicineForm.nhisTariff) : null,
         topup: medicineForm.topup ? Number(medicineForm.topup) : null,
         selfTariff: medicineForm.selfTariff ? Number(medicineForm.selfTariff) : null,
       },
     });
-    setMedicineForm({ code: "", name: "", brand: "", covered: false, nhisTariff: "", topup: "", selfTariff: "" });
+    setMedicineForm({ code: "", name: "", strength: "", brand: "", covered: false, nhisTariff: "", topup: "", selfTariff: "" });
     const { data } = await clinicalRequest<MedicineItem[]>("medicines?limit=50");
     setMedicines(data);
   }, "Medicine added.");
@@ -1167,6 +1170,7 @@ export function ClinicalPage() {
             <div className="grid gap-3 sm:grid-cols-2">
               <Input value={medicineForm.code} onChange={(event) => setMedicineForm({ ...medicineForm, code: event.target.value })} placeholder="Code" />
               <Input value={medicineForm.name} onChange={(event) => setMedicineForm({ ...medicineForm, name: event.target.value })} placeholder="Name" />
+              <Input value={medicineForm.strength} onChange={(event) => setMedicineForm({ ...medicineForm, strength: event.target.value })} placeholder="Strength" />
               <Input value={medicineForm.brand} onChange={(event) => setMedicineForm({ ...medicineForm, brand: event.target.value })} placeholder="Brand (optional)" />
               <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={medicineForm.covered} onChange={(event) => setMedicineForm({ ...medicineForm, covered: event.target.checked })} />Covered</label>
               <Input type="number" min="0" step="any" value={medicineForm.nhisTariff} onChange={(event) => setMedicineForm({ ...medicineForm, nhisTariff: event.target.value })} placeholder="NHIS tariff" />
@@ -1175,7 +1179,7 @@ export function ClinicalPage() {
             </div>
             <Button disabled={busy || !medicineForm.code.trim() || !medicineForm.name.trim()} onClick={() => void saveMedicine()}>Add medicine</Button>
             <div className="space-y-2 text-sm">
-              {medicines.map((row) => <div key={row.id} className="rounded border p-2">{row.code} · {row.name}{row.brand ? ` · ${row.brand}` : ""}</div>)}
+              {medicines.map((row) => <div key={row.id} className="rounded border p-2">{row.code} · {row.name}{row.strength ? ` · ${row.strength}` : ""}{row.brand ? ` · ${row.brand}` : ""}</div>)}
             </div>
           </CardContent></Card>
           <Card><CardHeader><CardTitle>Manage investigations list</CardTitle></CardHeader><CardContent className="space-y-4">

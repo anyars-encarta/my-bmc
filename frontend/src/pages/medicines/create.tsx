@@ -20,6 +20,7 @@ import { CreateView, CreateViewHeader } from "@/components/refine-ui/views/creat
 type MedicineValues = {
   code: string;
   name: string;
+  strength: string | null;
   brand: string | null;
   covered: boolean;
   nhisTariff: string | null;
@@ -37,6 +38,7 @@ export const MedicineCreate = () => {
     defaultValues: {
       code: "",
       name: "",
+      strength: null,
       brand: null,
       covered: false,
       nhisTariff: null,
@@ -54,6 +56,7 @@ export const MedicineCreate = () => {
   const onSubmit: SubmitHandler<MedicineValues> = async (values) => {
     await onFinish({
       ...values,
+      strength: values.strength?.trim() || null,
       brand: values.brand?.trim() || null,
       nhisTariff: toAmount(values.nhisTariff),
       topup: toAmount(values.topup),
@@ -77,6 +80,13 @@ export const MedicineCreate = () => {
             <FormItem>
               <FormLabel>Name</FormLabel>
               <FormControl><Input {...field} value={field.value || ""} placeholder="Enter medicine name" /></FormControl>
+              <FormMessage />
+            </FormItem>
+          )} />
+          <FormField control={form.control} name="strength" render={({ field }) => (
+            <FormItem>
+              <FormLabel>Strength</FormLabel>
+              <FormControl><Input {...field} value={field.value || ""} placeholder="Enter medicine strength" /></FormControl>
               <FormMessage />
             </FormItem>
           )} />

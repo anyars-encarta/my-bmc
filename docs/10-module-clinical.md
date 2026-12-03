@@ -434,8 +434,9 @@ retain their coding system (`ICD-10` or `ICD-11`); ICD-11 selections are checked
 CodeInfo, with an exact search-result fallback when CodeInfo does not recognize a valid selection. Apply migrations `0029_icd11_diagnosis_code_system.sql`
 and `0030_opd_review_hardening.sql` before deploying.
 
-The OPD setup tab manages `medicines`, `investigations`, and `procedures` reference tables.
-The Doctor workbench medicine picker reads from `medicines`, while lab/procedure order pickers
+The clinical catalogs (`medicines`, `investigations`, and `procedures`) are managed on dedicated
+catalog pages with CRUD/search/pagination. Medicine records include a `strength` field in addition
+to code/name/tariff metadata. The Doctor workbench medicine picker reads from `medicines`, while lab/procedure order pickers
 read from `investigations` and `procedures`; prescribing safety checks continue to use the
 curated interaction catalog.
 

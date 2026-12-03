@@ -434,6 +434,7 @@ const procedureSchema = investigationSchema;
 const medicineSchema = z.object({
   code: z.string().trim().min(1).max(30),
   name: z.string().trim().min(1).max(200),
+  strength: optionalText(120),
   brand: optionalText(200),
   covered: z.boolean().default(false),
   nhisTariff: tariffValue,
@@ -593,7 +594,12 @@ router.get("/medicines", requireAnyRole(CLINICAL_READ), async (req, res, next) =
     const where = q.length >= 2
       ? and(
         active === null ? undefined : eq(medicine.active, active),
-        or(ilike(medicine.code, `%${q}%`), ilike(medicine.name, `%${q}%`), ilike(medicine.brand, `%${q}%`)),
+        or(
+          ilike(medicine.code, `%${q}%`),
+          ilike(medicine.name, `%${q}%`),
+          ilike(medicine.strength, `%${q}%`),
+          ilike(medicine.brand, `%${q}%`),
+        ),
       )
       : active === null
         ? undefined
@@ -1546,7 +1552,12 @@ router.get("/medications/search", requireAnyRole(CLINICAL_READ), async (req, res
     }
     const rows = await db.select().from(medicine).where(and(
       eq(medicine.active, true),
-      or(ilike(medicine.code, `%${parsed.data.q}%`), ilike(medicine.name, `%${parsed.data.q}%`), ilike(medicine.brand, `%${parsed.data.q}%`)),
+      or(
+        ilike(medicine.code, `%${parsed.data.q}%`),
+        ilike(medicine.name, `%${parsed.data.q}%`),
+        ilike(medicine.strength, `%${parsed.data.q}%`),
+        ilike(medicine.brand, `%${parsed.data.q}%`),
+      ),
     )).orderBy(asc(medicine.name)).limit(parsed.data.limit ?? 8);
     res.json({ data: rows });
   } catch (error) { next(error); }
