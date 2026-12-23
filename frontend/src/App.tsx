@@ -78,6 +78,18 @@ import {
   MedicineShow,
 } from "./pages/medicines";
 import {
+  DiagnosisCatalogCreate,
+  DiagnosisCatalogEdit,
+  DiagnosisCatalogList,
+  DiagnosisCatalogShow,
+} from "./pages/diagnosis-catalog";
+import {
+  IcdCodeCreate,
+  IcdCodeEdit,
+  IcdCodeList,
+  IcdCodeShow,
+} from "./pages/icd-codes";
+import {
   BREAK_GLASS_REVIEW_READ_ROLES,
   PATIENT_EDIT_ROLES,
   PATIENT_IDENTIFY_ROLES,
@@ -406,6 +418,18 @@ function App() {
                         <Route path="create" element={<WorkforceRoleGate allowedRoles={["super_admin", "hospital_admin"]}><MedicineCreate /></WorkforceRoleGate>} />
                         <Route path="edit/:id" element={<WorkforceRoleGate allowedRoles={["super_admin", "hospital_admin"]}><MedicineEdit /></WorkforceRoleGate>} />
                         <Route path="show/:id" element={<WorkforceRoleGate allowedRoles={["super_admin", "hospital_admin"]}><MedicineShow /></WorkforceRoleGate>} />
+                      </Route>
+                      <Route path="diagnosis-catalog">
+                        <Route index element={<WorkforceRoleGate allowedRoles={["super_admin", "hospital_admin"]}><DiagnosisCatalogList /></WorkforceRoleGate>} />
+                        <Route path="create" element={<WorkforceRoleGate allowedRoles={["super_admin", "hospital_admin"]}><DiagnosisCatalogCreate /></WorkforceRoleGate>} />
+                        <Route path="edit/:id" element={<WorkforceRoleGate allowedRoles={["super_admin", "hospital_admin"]}><DiagnosisCatalogEdit /></WorkforceRoleGate>} />
+                        <Route path="show/:id" element={<WorkforceRoleGate allowedRoles={["super_admin", "hospital_admin"]}><DiagnosisCatalogShow /></WorkforceRoleGate>} />
+                      </Route>
+                      <Route path="icd-codes">
+                        <Route index element={<WorkforceRoleGate allowedRoles={["super_admin", "hospital_admin"]}><IcdCodeList /></WorkforceRoleGate>} />
+                        <Route path="create" element={<WorkforceRoleGate allowedRoles={["super_admin", "hospital_admin"]}><IcdCodeCreate /></WorkforceRoleGate>} />
+                        <Route path="edit/:id" element={<WorkforceRoleGate allowedRoles={["super_admin", "hospital_admin"]}><IcdCodeEdit /></WorkforceRoleGate>} />
+                        <Route path="show/:id" element={<WorkforceRoleGate allowedRoles={["super_admin", "hospital_admin"]}><IcdCodeShow /></WorkforceRoleGate>} />
                       </Route>
                       <Route path="queue-board" element={<WorkforceRoleGate allowedRoles={["super_admin", "hospital_admin", "unit_manager", "roster_officer", "registrar", "records_officer", "cashier", "billing_officer", "doctor", "nurse", "midwife"]}><QueueBoardPage /></WorkforceRoleGate>} />
                       <Route path="charge-master" element={<WorkforceRoleGate allowedRoles={["super_admin", "hospital_admin", "cashier", "billing_officer"]}><ChargeMasterPage /></WorkforceRoleGate>} />

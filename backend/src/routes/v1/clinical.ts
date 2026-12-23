@@ -10,11 +10,13 @@ import {
   clinicalNote,
   clinicalOrder,
   diagnosis,
+  diagnosisCatalog,
   drug,
   drugInteraction,
   ewsPolicy,
   encounter,
   icd10Code,
+  icdCatalog,
   investigation,
   medicine,
   medicalCertificate,
@@ -442,6 +444,21 @@ const medicineSchema = z.object({
   selfTariff: tariffValue,
   active: z.boolean().default(true),
 });
+const diagnosisCatalogSchema = z.object({
+  gDrg: z.string().trim().min(1).max(30),
+  name: z.string().trim().min(1).max(300),
+  covered: z.boolean().default(true),
+  nhisTariff: tariffValue,
+  topup: tariffValue,
+  selfTariff: tariffValue,
+  active: z.boolean().default(true),
+});
+const icdCatalogSchema = z.object({
+  gDrg: z.string().trim().min(1).max(30),
+  icdCode: z.string().trim().min(1).max(30),
+  description: z.string().trim().min(1).max(500),
+  active: z.boolean().default(true),
+});
 
 router.get("/investigations", requireAnyRole(CLINICAL_READ), async (req, res, next) => {
   try {
@@ -651,6 +668,148 @@ router.delete("/medicines/:id", requireAnyRole(ADMIN), async (req, res, next) =>
     const id = requestId(req, "id");
     const [deleted] = await db.delete(medicine).where(eq(medicine.id, id)).returning({ id: medicine.id });
     if (!deleted) throw notFound("Medicine not found.", "MEDICINE_NOT_FOUND");
+    res.json({ data: { id: deleted.id } });
+  } catch (error) { next(error); }
+});
+
+router.get("/diagnosis-catalog", requireAnyRole(CLINICAL_READ), async (req, res, next) => {
+  try {
+    const q = String(req.query.q ?? "").trim();
+    const page = listPage(req.query.page, 1);
+    const limit = listLimit(req.query.limit, 30);
+    const active = req.query.active === "false"
+      ? false
+      : req.query.active === "all"
+        ? null
+        : true;
+    const where = q.length >= 2
+      ? and(
+        active === null ? undefined : eq(diagnosisCatalog.active, active),
+        or(ilike(diagnosisCatalog.gDrg, `%${q}%`), ilike(diagnosisCatalog.name, `%${q}%`)),
+      )
+      : active === null
+        ? undefined
+        : eq(diagnosisCatalog.active, active);
+    const [rows, totalRows] = await Promise.all([
+      db.select().from(diagnosisCatalog).where(where).orderBy(asc(diagnosisCatalog.name)).limit(limit).offset((page - 1) * limit),
+      db.select({ total: sql<number>`count(*)`.mapWith(Number) }).from(diagnosisCatalog).where(where),
+    ]);
+    const total = totalRows[0]?.total ?? 0;
+    res.json({
+      data: rows,
+      pagination: {
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+        hasMore: page * limit < total,
+      },
+    });
+  } catch (error) { next(error); }
+});
+router.get("/diagnosis-catalog/:id", requireAnyRole(CLINICAL_READ), async (req, res, next) => {
+  try {
+    const id = requestId(req, "id");
+    const [row] = await db.select().from(diagnosisCatalog).where(eq(diagnosisCatalog.id, id)).limit(1);
+    if (!row) throw notFound("Diagnosis not found.", "DIAGNOSIS_CATALOG_NOT_FOUND");
+    res.json({ data: row });
+  } catch (error) { next(error); }
+});
+router.post("/diagnosis-catalog", requireAnyRole(ADMIN), async (req, res, next) => {
+  try {
+    const payload = parseBody(diagnosisCatalogSchema, req.body);
+    const [created] = await db.insert(diagnosisCatalog).values(payload).returning();
+    res.status(201).json({ data: created });
+  } catch (error) { next(error); }
+});
+router.patch("/diagnosis-catalog/:id", requireAnyRole(ADMIN), async (req, res, next) => {
+  try {
+    const id = requestId(req, "id");
+    const payload = parsePresent(diagnosisCatalogSchema.shape, req.body);
+    if (Object.keys(payload).length === 0) throw validationError("Provide at least one diagnosis field to update.", "PATCH_EMPTY");
+    const [updated] = await db.update(diagnosisCatalog).set(payload).where(eq(diagnosisCatalog.id, id)).returning();
+    if (!updated) throw notFound("Diagnosis not found.", "DIAGNOSIS_CATALOG_NOT_FOUND");
+    res.json({ data: updated });
+  } catch (error) { next(error); }
+});
+router.delete("/diagnosis-catalog/:id", requireAnyRole(ADMIN), async (req, res, next) => {
+  try {
+    const id = requestId(req, "id");
+    const [deleted] = await db.delete(diagnosisCatalog).where(eq(diagnosisCatalog.id, id)).returning({ id: diagnosisCatalog.id });
+    if (!deleted) throw notFound("Diagnosis not found.", "DIAGNOSIS_CATALOG_NOT_FOUND");
+    res.json({ data: { id: deleted.id } });
+  } catch (error) { next(error); }
+});
+
+router.get("/icd-codes", requireAnyRole(CLINICAL_READ), async (req, res, next) => {
+  try {
+    const q = String(req.query.q ?? "").trim();
+    const page = listPage(req.query.page, 1);
+    const limit = listLimit(req.query.limit, 30);
+    const active = req.query.active === "false"
+      ? false
+      : req.query.active === "all"
+        ? null
+        : true;
+    const gDrg = String(req.query.gDrg ?? "").trim();
+    const where = and(
+      active === null ? undefined : eq(icdCatalog.active, active),
+      gDrg ? eq(icdCatalog.gDrg, gDrg) : undefined,
+      q.length >= 2
+        ? or(
+          ilike(icdCatalog.gDrg, `%${q}%`),
+          ilike(icdCatalog.icdCode, `%${q}%`),
+          ilike(icdCatalog.description, `%${q}%`),
+        )
+        : undefined,
+    );
+    const [rows, totalRows] = await Promise.all([
+      db.select().from(icdCatalog).where(where).orderBy(asc(icdCatalog.icdCode), asc(icdCatalog.description)).limit(limit).offset((page - 1) * limit),
+      db.select({ total: sql<number>`count(*)`.mapWith(Number) }).from(icdCatalog).where(where),
+    ]);
+    const total = totalRows[0]?.total ?? 0;
+    res.json({
+      data: rows,
+      pagination: {
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+        hasMore: page * limit < total,
+      },
+    });
+  } catch (error) { next(error); }
+});
+router.get("/icd-codes/:id", requireAnyRole(CLINICAL_READ), async (req, res, next) => {
+  try {
+    const id = requestId(req, "id");
+    const [row] = await db.select().from(icdCatalog).where(eq(icdCatalog.id, id)).limit(1);
+    if (!row) throw notFound("ICD code not found.", "ICD_CATALOG_NOT_FOUND");
+    res.json({ data: row });
+  } catch (error) { next(error); }
+});
+router.post("/icd-codes", requireAnyRole(ADMIN), async (req, res, next) => {
+  try {
+    const payload = parseBody(icdCatalogSchema, req.body);
+    const [created] = await db.insert(icdCatalog).values(payload).returning();
+    res.status(201).json({ data: created });
+  } catch (error) { next(error); }
+});
+router.patch("/icd-codes/:id", requireAnyRole(ADMIN), async (req, res, next) => {
+  try {
+    const id = requestId(req, "id");
+    const payload = parsePresent(icdCatalogSchema.shape, req.body);
+    if (Object.keys(payload).length === 0) throw validationError("Provide at least one ICD field to update.", "PATCH_EMPTY");
+    const [updated] = await db.update(icdCatalog).set(payload).where(eq(icdCatalog.id, id)).returning();
+    if (!updated) throw notFound("ICD code not found.", "ICD_CATALOG_NOT_FOUND");
+    res.json({ data: updated });
+  } catch (error) { next(error); }
+});
+router.delete("/icd-codes/:id", requireAnyRole(ADMIN), async (req, res, next) => {
+  try {
+    const id = requestId(req, "id");
+    const [deleted] = await db.delete(icdCatalog).where(eq(icdCatalog.id, id)).returning({ id: icdCatalog.id });
+    if (!deleted) throw notFound("ICD code not found.", "ICD_CATALOG_NOT_FOUND");
     res.json({ data: { id: deleted.id } });
   } catch (error) { next(error); }
 });
@@ -1204,8 +1363,16 @@ router.post("/encounters/:id/diagnoses", requireAnyRole(DOCTORS), async (req, re
     const payload = parseBody(diagnosisSchema, req.body);
     let resolvedCode: { code: string; description: string } | null;
     if (payload.codeSystem === "ICD-11") {
-      const code = await findIcd11Code(payload.icd10Code, payload.icd11SearchTerm ?? payload.icd10Code);
-      resolvedCode = code ? { code: code.code, description: code.description } : null;
+      const [catalogCode] = await db.select({
+        code: icdCatalog.icdCode,
+        description: icdCatalog.description,
+      }).from(icdCatalog).where(and(eq(icdCatalog.icdCode, payload.icd10Code), eq(icdCatalog.active, true))).limit(1);
+      if (catalogCode) {
+        resolvedCode = { code: catalogCode.code, description: catalogCode.description };
+      } else {
+        const code = await findIcd11Code(payload.icd10Code, payload.icd11SearchTerm ?? payload.icd10Code);
+        resolvedCode = code ? { code: code.code, description: code.description } : null;
+      }
     } else {
       const [code] = await db.select().from(icd10Code)
         .where(and(eq(icd10Code.code, payload.icd10Code), eq(icd10Code.active, true))).limit(1);

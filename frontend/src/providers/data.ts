@@ -53,6 +53,8 @@ const RESOURCE_CONFIG: Record<string, ResourceConfig> = {
   investigations: { api: "v1", path: "investigations" },
   procedures: { api: "v1", path: "procedures" },
   medicines: { api: "v1", path: "medicines" },
+  "diagnosis-catalog": { api: "v1", path: "diagnosis-catalog" },
+  "icd-codes": { api: "v1", path: "icd-codes" },
   payments: { api: "legacy", path: "payments" },
   categories: { api: "legacy", path: "categories" },
   approval_queue: { api: "legacy", path: "payments" },

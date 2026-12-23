@@ -1206,6 +1206,37 @@ export const procedureCatalog = pgTable("procedure_catalog", {
 export type ProcedureCatalog = typeof procedureCatalog.$inferSelect;
 export type NewProcedureCatalog = typeof procedureCatalog.$inferInsert;
 
+export const diagnosisCatalog = pgTable("diagnosis_catalog", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  gDrg: varchar("g_drg", { length: 30 }).notNull(),
+  name: varchar("name", { length: 300 }).notNull(),
+  covered: boolean("covered").default(true).notNull(),
+  nhisTariff: numeric("nhis_tariff", { precision: 12, scale: 2 }),
+  topup: numeric("topup", { precision: 12, scale: 2 }),
+  selfTariff: numeric("self_tariff", { precision: 12, scale: 2 }),
+  active: boolean("active").default(true).notNull(),
+}, (table) => ({
+  gDrgUnique: uniqueIndex("diagnosis_catalog_g_drg_uq").on(sql`lower(${table.gDrg})`),
+}));
+
+export type DiagnosisCatalog = typeof diagnosisCatalog.$inferSelect;
+export type NewDiagnosisCatalog = typeof diagnosisCatalog.$inferInsert;
+
+export const icdCatalog = pgTable("icd_catalog", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  gDrg: varchar("g_drg", { length: 30 }).notNull(),
+  icdCode: varchar("icd_code", { length: 30 }).notNull(),
+  description: varchar("description", { length: 500 }).notNull(),
+  active: boolean("active").default(true).notNull(),
+}, (table) => ({
+  gDrgIndex: index("icd_catalog_g_drg_idx").on(table.gDrg),
+  icdCodeIndex: index("icd_catalog_icd_code_idx").on(table.icdCode),
+  uniqueCodeAndGdrg: uniqueIndex("icd_catalog_g_drg_icd_code_uq").on(sql`lower(${table.gDrg})`, sql`lower(${table.icdCode})`),
+}));
+
+export type IcdCatalog = typeof icdCatalog.$inferSelect;
+export type NewIcdCatalog = typeof icdCatalog.$inferInsert;
+
 export const medicine = pgTable("medicine", {
   id: uuid("id").primaryKey().defaultRandom(),
   code: varchar("code", { length: 30 }).notNull(),

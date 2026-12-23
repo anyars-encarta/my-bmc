@@ -483,13 +483,13 @@ export function ClinicalPage() {
   }, [visitId, loadEncounter]);
 
   const findIcdCodes = useCallback(async (term: string): Promise<SearchOption[]> => {
-    const result = await clinicalRequest<Array<{ code: string; description: string; codeSystem: "ICD-11" }>>(
-      withQuery("icd11/search", { q: term, limit: 20 }),
+    const result = await clinicalRequest<Array<{ icdCode: string; description: string }>>(
+      withQuery("icd-codes", { q: term, limit: 20 }),
     );
     return result.data.map((row) => ({
-      id: row.code,
-      label: `${row.code} · ${row.description}`,
-      description: row.codeSystem,
+      id: row.icdCode,
+      label: `${row.icdCode} · ${row.description}`,
+      description: "ICD-11",
       searchTerm: term,
     }));
   }, []);
