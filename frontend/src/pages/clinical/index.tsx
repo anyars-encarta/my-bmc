@@ -31,6 +31,9 @@ import { fetchMe } from "@/providers/me";
 type VisitRow = {
   visit: { id: string; visitType: string; payerType: string; currentUnitId: string | null; openedAt: string; status: string };
   patientName: string;
+  sex: string | null;
+  dateOfBirth: string | null;
+  phone: string | null;
   unitName: string | null;
 };
 type Unit = { id: string; code: string; name: string };
@@ -177,6 +180,18 @@ const computePrescriptionExpiry = (durationDays: string) => {
   const expiryDate = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate());
   expiryDate.setDate(expiryDate.getDate() + parsed);
   return formatDateForInput(expiryDate);
+};
+const computeAgeYears = (dateOfBirth: string | null) => {
+  if (!dateOfBirth) return null;
+  const birth = new Date(`${dateOfBirth}T00:00:00`);
+  if (Number.isNaN(birth.getTime())) return null;
+  const now = new Date();
+  let age = now.getFullYear() - birth.getFullYear();
+  const hasHadBirthday =
+    now.getMonth() > birth.getMonth()
+    || (now.getMonth() === birth.getMonth() && now.getDate() >= birth.getDate());
+  if (!hasHadBirthday) age -= 1;
+  return age >= 0 ? age : null;
 };
 const createDefaultPrescriptionState = () => ({
   dose: "",
@@ -447,6 +462,16 @@ export function ClinicalPage() {
   activeVisitIdRef.current = visitId;
 
   const selectedVisit = useMemo(() => visits.find((row) => row.visit.id === visitId) ?? null, [visits, visitId]);
+  const selectedVisitBiodata = useMemo(() => {
+    if (!selectedVisit) return "";
+    const ageYears = computeAgeYears(selectedVisit.dateOfBirth);
+    return [
+      selectedVisit.sex ? selectedVisit.sex.replaceAll("_", " ") : null,
+      ageYears === null ? null : `${ageYears}y`,
+      selectedVisit.dateOfBirth ? `DOB ${selectedVisit.dateOfBirth}` : null,
+      selectedVisit.phone,
+    ].filter((value): value is string => Boolean(value)).join(" · ");
+  }, [selectedVisit]);
   const activeDiagnoses = useMemo(
     () => encounterData?.diagnoses.filter((row) => row.status === "ACTIVE") ?? [],
     [encounterData],
@@ -1296,6 +1321,7 @@ export function ClinicalPage() {
               </div>
             </CardTitle></CardHeader><CardContent className="text-sm text-muted-foreground">
               {encounterData.chiefComplaint || selectedVisit?.unitName || "Outpatient encounter"} · {selectedVisit?.visit.visitType} · {selectedVisit?.visit.payerType}
+              {selectedVisitBiodata ? <p className="mt-1">{selectedVisitBiodata}</p> : null}
             </CardContent></Card>
 
             {encounterData.status === "OPEN" ? <div className="grid gap-6 xl:grid-cols-2">

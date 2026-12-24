@@ -1149,6 +1149,9 @@ router.get("/visits", requireAnyRole([...APPOINTMENT_READ_ROLES]), async (req, r
     const rows = await db.select({
       visit,
       patientName: sql<string>`concat(${patient.firstName}, ' ', ${patient.lastName})`,
+      sex: patient.sex,
+      dateOfBirth: patient.dateOfBirth,
+      phone: patient.phone,
       patientId: patient.id,
       confidentiality: patient.confidentiality,
       registeredUnitId: patient.registeredUnitId,
@@ -1173,10 +1176,18 @@ router.get("/visits", requireAnyRole([...APPOINTMENT_READ_ROLES]), async (req, r
       confidentiality: row.confidentiality,
       registeredUnitId: row.registeredUnitId,
     })));
-    res.json({ data: rows.map(({ patientId, confidentiality, registeredUnitId, ...row }) => ({
-      ...row,
-      patientName: masked.has(patientId) ? "Restricted record" : row.patientName,
-    })) });
+    res.json({ data: rows.map(({ patientId, confidentiality, registeredUnitId, ...row }) => {
+      if (masked.has(patientId)) {
+        return {
+          ...row,
+          patientName: "Restricted record",
+          sex: null,
+          dateOfBirth: null,
+          phone: null,
+        };
+      }
+      return row;
+    }) });
   } catch (error) {
     next(error);
   }
