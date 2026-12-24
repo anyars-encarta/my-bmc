@@ -94,6 +94,7 @@ type EncounterRecord = {
   prescriptions: Array<{ id: string; rxNo: string; status: string; validUntil: string | null; items: Array<{ id: string; drugId: string; dose: string; doseUnit: string; frequencyCode: string; route: string; quantityPrescribed: string }> }>;
 };
 type SearchOption = { id: string; label: string; description?: string; route?: string | null; searchTerm?: string };
+type DiagnosisType = "PRIMARY" | "SECONDARY" | "DIFFERENTIAL";
 type SafetyAlert = { code: string; message: string };
 type SafetyOverride = { code: string; reason: string };
 type SafetyRequest = (overrides: SafetyOverride[]) => Promise<void>;
@@ -158,6 +159,7 @@ const EMPTY_VITALS = {
   gcs: "", avpu: "", muacCm: "",
 };
 const encounterTypes = ["CONSULTATION", "REVIEW", "ED_CONSULT", "PROCEDURE", "ANTENATAL", "NURSING"];
+const diagnosisTypeOptions: DiagnosisType[] = ["PRIMARY", "SECONDARY", "DIFFERENTIAL"];
 const triageCategories = ["RED", "ORANGE", "YELLOW", "GREEN", "BLUE"];
 const medicationFrequencies = ["OD", "BD", "TDS", "QID", "Q4H", "Q6H", "Q8H", "Q12H", "NOCTE", "STAT", "PRN", "WEEKLY"];
 const dispositions = ["DISCHARGED_HOME", "ADMITTED", "REFERRED_OUT", "OBSERVATION", "FOLLOW_UP", "LAMA", "DIED", "LEFT_WITHOUT_BEING_SEEN"];
@@ -400,7 +402,7 @@ export function ClinicalPage() {
   const [soap, setSoap] = useState({ subjective: "", objective: "", assessment: "", plan: "" });
   const [encounterType, setEncounterType] = useState("CONSULTATION");
   const [diagnosisChoice, setDiagnosisChoice] = useState<SearchOption | null>(null);
-  const [diagnosisType, setDiagnosisType] = useState("PRIMARY");
+  const [diagnosisType, setDiagnosisType] = useState<DiagnosisType>("PRIMARY");
   const [orderType, setOrderType] = useState("LAB");
   const [orderPriority, setOrderPriority] = useState("ROUTINE");
   const [investigationChoice, setInvestigationChoice] = useState<SearchOption | null>(null);
@@ -419,6 +421,7 @@ export function ClinicalPage() {
   const [savingTriage, setSavingTriage] = useState(false);
   const [savingSoapNote, setSavingSoapNote] = useState(false);
   const [savingDiagnosis, setSavingDiagnosis] = useState(false);
+  const [updatingDiagnosisTypeId, setUpdatingDiagnosisTypeId] = useState<string | null>(null);
   const [savingEncounterVitals, setSavingEncounterVitals] = useState(false);
   const [savingOrder, setSavingOrder] = useState(false);
   const [savingPrescriptionDraft, setSavingPrescriptionDraft] = useState(false);
@@ -444,6 +447,14 @@ export function ClinicalPage() {
   activeVisitIdRef.current = visitId;
 
   const selectedVisit = useMemo(() => visits.find((row) => row.visit.id === visitId) ?? null, [visits, visitId]);
+  const activeDiagnoses = useMemo(
+    () => encounterData?.diagnoses.filter((row) => row.status === "ACTIVE") ?? [],
+    [encounterData],
+  );
+  const hasActivePrimaryDiagnosis = useMemo(
+    () => activeDiagnoses.some((row) => row.diagnosisType === "PRIMARY"),
+    [activeDiagnoses],
+  );
   const visitOptions = useMemo<SearchableSelectOption[]>(() => visits.map((row) => ({
     value: row.visit.id,
     label: `${row.patientName} · ${row.unitName ?? "Clinic"} · ${row.visit.visitType}`,
@@ -460,6 +471,11 @@ export function ClinicalPage() {
       setVisitId(id);
     }
   }, []);
+  useEffect(() => {
+    if (hasActivePrimaryDiagnosis && diagnosisType === "PRIMARY") {
+      setDiagnosisType("SECONDARY");
+    }
+  }, [hasActivePrimaryDiagnosis, diagnosisType]);
 
   const loadBase = useCallback(async () => {
     try {
@@ -751,7 +767,7 @@ export function ClinicalPage() {
             icd10Code: diagnosisChoice.id,
             icd11SearchTerm: diagnosisChoice.searchTerm,
             codeSystem: "ICD-11",
-            diagnosisType,
+            diagnosisType: hasActivePrimaryDiagnosis && diagnosisType === "PRIMARY" ? "SECONDARY" : diagnosisType,
             certainty: "PROVISIONAL",
             isNewCase: true,
           },
@@ -762,6 +778,20 @@ export function ClinicalPage() {
       setSavingDiagnosis(false);
     }
   };
+  const updateDiagnosisType = (diagnosisId: string, nextType: DiagnosisType) => withBusy(async () => {
+    if (!encounterId) return;
+    const currentType = encounterData?.diagnoses.find((row) => row.id === diagnosisId)?.diagnosisType;
+    if (currentType === nextType) return;
+    setUpdatingDiagnosisTypeId(diagnosisId);
+    try {
+      await clinicalRequest(`encounters/${encounterId}/diagnoses/${diagnosisId}`, {
+        method: "PATCH",
+        body: { diagnosisType: nextType },
+      });
+    } finally {
+      setUpdatingDiagnosisTypeId((current) => (current === diagnosisId ? null : current));
+    }
+  }, "Diagnosis type updated.");
   const saveEncounterVitals = async () => {
     setSavingEncounterVitals(true);
     try {
@@ -1289,26 +1319,40 @@ export function ClinicalPage() {
 
               <Card><CardHeader><CardTitle>Diagnosis · ICD-11</CardTitle></CardHeader><CardContent className="space-y-4">
                 <AsyncClinicalPicker value={diagnosisChoice} onChange={setDiagnosisChoice} placeholder="Search diagnosis" searchPlaceholder="Search code or diagnosis" search={findIcdCodes} />
-                <div className="flex gap-3"><Select value={diagnosisType} onValueChange={setDiagnosisType}><SelectTrigger className="max-w-48"><SelectValue /></SelectTrigger><SelectContent>{["PRIMARY", "SECONDARY", "DIFFERENTIAL"].map((item) => <SelectItem key={item} value={item}>{item}</SelectItem>)}</SelectContent></Select>
+                <div className="flex gap-3"><Select value={diagnosisType} onValueChange={(value) => setDiagnosisType(value as DiagnosisType)}><SelectTrigger className="max-w-48"><SelectValue /></SelectTrigger><SelectContent>{diagnosisTypeOptions.map((item) => <SelectItem key={item} value={item} disabled={item === "PRIMARY" && hasActivePrimaryDiagnosis}>{item}</SelectItem>)}</SelectContent></Select>
                   <Button disabled={busy || !diagnosisChoice} className="cursor-pointer" onClick={() => void addDiagnosis()}>
                     {savingDiagnosis ? <span className="inline-flex items-center gap-2"><PageLoader inline />Saving diagnosis...</span> : "Add diagnosis"}
                   </Button>
                 </div>
-                <ul className="space-y-2 text-sm">{encounterData.diagnoses.filter((row) => row.status === "ACTIVE").map((row) =>
+                <ul className="space-y-2 text-sm">{activeDiagnoses.map((row) =>
                   <li key={row.id} className="flex items-start justify-between gap-2 rounded border p-2">
                     <span><Badge variant="outline">{row.diagnosisType}</Badge> <Badge variant="secondary">{row.codeSystem}</Badge> {row.icd10Code} · {row.description}</span>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={busy || (removingTarget?.entity === "diagnosis" && removingTarget.id === row.id)}
-                      className="cursor-pointer"
-                      onClick={() => void removeDiagnosis(row.id)}
-                    >
-                      <Trash2 className="mr-1 size-4" />
-                      {removingTarget?.entity === "diagnosis" && removingTarget.id === row.id
-                        ? <span className="inline-flex items-center gap-2"><PageLoader inline />Removing...</span>
-                        : "Remove"}
-                    </Button>
+                    <div className="flex items-center gap-2">
+                      <Select
+                        value={row.diagnosisType}
+                        onValueChange={(value) => void updateDiagnosisType(row.id, value as DiagnosisType)}
+                        disabled={busy || updatingDiagnosisTypeId === row.id || (removingTarget?.entity === "diagnosis" && removingTarget.id === row.id)}
+                      >
+                        <SelectTrigger className="h-8 w-40">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {diagnosisTypeOptions.map((item) => <SelectItem key={item} value={item}>{item}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={busy || updatingDiagnosisTypeId === row.id || (removingTarget?.entity === "diagnosis" && removingTarget.id === row.id)}
+                        className="cursor-pointer"
+                        onClick={() => void removeDiagnosis(row.id)}
+                      >
+                        <Trash2 className="mr-1 size-4" />
+                        {removingTarget?.entity === "diagnosis" && removingTarget.id === row.id
+                          ? <span className="inline-flex items-center gap-2"><PageLoader inline />Removing...</span>
+                          : "Remove"}
+                      </Button>
+                    </div>
                   </li>)}</ul>
               </CardContent></Card>
 

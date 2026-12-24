@@ -355,6 +355,9 @@ const diagnosisSchema = z.object({
   isNewCase: z.boolean().default(true),
   onsetDate: dateOnly.nullish().transform((value) => value ?? null),
 });
+const diagnosisTypeUpdateSchema = z.object({
+  diagnosisType: z.enum(["PRIMARY", "SECONDARY", "DIFFERENTIAL"]),
+});
 const triageSchema = z.object({
   triageCategory: z.enum(["RED", "ORANGE", "YELLOW", "GREEN", "BLUE"]),
   chiefComplaint: z.string().trim().min(1).max(300),
@@ -1440,6 +1443,71 @@ router.post("/encounters/:id/diagnoses", requireAnyRole(DOCTORS), async (req, re
       after: { code: resolvedCode.code, codeSystem: payload.codeSystem, diagnosisType: payload.diagnosisType },
     });
     res.status(201).json({ data: created });
+  } catch (error) { next(error); }
+});
+router.patch("/encounters/:id/diagnoses/:diagnosisId", requireAnyRole(DOCTORS), async (req, res, next) => {
+  try {
+    const encounterId = requestId(req, "id");
+    const diagnosisId = requestId(req, "diagnosisId");
+    const payload = parseBody(diagnosisTypeUpdateSchema, req.body);
+    const record = await loadEncounter(req, encounterId);
+    assertOpenEncounter(record);
+
+    const [current] = await db.select().from(diagnosis)
+      .where(and(eq(diagnosis.id, diagnosisId), eq(diagnosis.encounterId, encounterId), eq(diagnosis.status, "ACTIVE")))
+      .limit(1);
+    if (!current) throw notFound("Active diagnosis not found.", "DIAGNOSIS_NOT_FOUND");
+
+    let updated = current;
+    if (payload.diagnosisType === "PRIMARY") {
+      const switching = await db.execute(sql<{ id: string }>`
+        WITH target AS (
+          SELECT id
+          FROM diagnosis
+          WHERE id = ${diagnosisId}::uuid
+            AND encounter_id = ${encounterId}::uuid
+            AND status = 'ACTIVE'
+        ),
+        demoted AS (
+          UPDATE diagnosis
+          SET diagnosis_type = 'SECONDARY'
+          WHERE encounter_id = ${encounterId}::uuid
+            AND status = 'ACTIVE'
+            AND diagnosis_type = 'PRIMARY'
+            AND id <> (SELECT id FROM target)
+          RETURNING id
+        ),
+        promoted AS (
+          UPDATE diagnosis
+          SET diagnosis_type = 'PRIMARY'
+          WHERE id = (SELECT id FROM target)
+          RETURNING id
+        )
+        SELECT id FROM promoted
+      `);
+      const promotedId = switching.rows[0]?.id;
+      if (typeof promotedId !== "string") throw notFound("Active diagnosis not found.", "DIAGNOSIS_NOT_FOUND");
+      const [row] = await db.select().from(diagnosis).where(eq(diagnosis.id, promotedId)).limit(1);
+      if (!row) throw notFound("Diagnosis not found after update.", "DIAGNOSIS_NOT_FOUND");
+      updated = row;
+    } else {
+      const [row] = await db.update(diagnosis).set({ diagnosisType: payload.diagnosisType })
+        .where(and(eq(diagnosis.id, diagnosisId), eq(diagnosis.encounterId, encounterId), eq(diagnosis.status, "ACTIVE")))
+        .returning();
+      if (!row) throw notFound("Active diagnosis not found.", "DIAGNOSIS_NOT_FOUND");
+      updated = row;
+    }
+
+    await writeAudit(req, {
+      action: "UPDATE",
+      entityType: "diagnosis",
+      entityId: diagnosisId,
+      patientId: record.patientId,
+      orgUnitId: record.orgUnitId,
+      before: { diagnosisType: current.diagnosisType },
+      after: { diagnosisType: updated.diagnosisType },
+    });
+    res.json({ data: updated });
   } catch (error) { next(error); }
 });
 router.delete("/encounters/:id/diagnoses/:diagnosisId", requireAnyRole(DOCTORS), async (req, res, next) => {
