@@ -25,6 +25,8 @@ import { clinicalRequest } from "@/lib/clinical-api";
 import { useDebouncedValue } from "@/hooks/use-registry";
 import { useGetIdentity } from "@refinedev/core";
 import PageLoader from "@/components/PageLoader";
+import type { SetupRecord } from "@/types/domain";
+import { fetchMe } from "@/providers/me";
 
 type VisitRow = {
   visit: { id: string; visitType: string; payerType: string; currentUnitId: string | null; openedAt: string; status: string };
@@ -131,6 +133,14 @@ type PreparedImport = {
   rows: Array<Record<string, unknown>>;
   validated: boolean;
 };
+type IdentityProfile = {
+  roles?: string[];
+  role?: string;
+  fullName?: string;
+  firstName?: string;
+  lastName?: string;
+  email?: string;
+};
 type RemovalReasonRequest = {
   id: string;
   entityLabel: "order" | "prescription";
@@ -190,6 +200,52 @@ const printDocument = (title: string, lines: Array<[string, string | null | unde
   const rows = lines.filter(([, value]) => value).map(([label, value]) =>
     `<p><strong>${escapeHtml(label)}:</strong> ${escapeHtml(value ?? "")}</p>`).join("");
   child.document.write(`<!doctype html><html><head><title>${escapeHtml(title)}</title><style>body{font:16px sans-serif;max-width:760px;margin:40px auto;padding:24px}h1{border-bottom:2px solid #222;padding-bottom:12px}p{margin:14px 0}@media print{button{display:none}}</style></head><body><h1>${escapeHtml(title)}</h1>${rows}<button onclick="window.print()">Print</button></body></html>`);
+  child.document.close();
+};
+
+const printMedicalCertificateDocument = (payload: {
+  patientName: string | null | undefined;
+  certificateType: string;
+  fromDate: string;
+  toDate: string | null;
+  remarks: string | null;
+  certificateNo: string;
+  verificationCode: string;
+  issuedAt?: string | null;
+  facility: SetupRecord | null;
+  issuer: { fullName: string; email: string | null; role: string | null; rank: string | null; phone: string | null };
+}) => {
+  const child = window.open("", "_blank");
+  if (!child) {
+    toast.error("Allow pop-ups to print this medical certificate.");
+    return;
+  }
+  child.opener = null;
+  const facilityName = payload.facility?.facilityName?.trim() || "Facility";
+  const facilityAddress = payload.facility?.address?.trim() || null;
+  const facilityContact = [payload.facility?.telephone?.trim(), payload.facility?.email?.trim()].filter(Boolean).join(" · ") || null;
+  const logoUrl = payload.facility?.logoUrl?.trim() || null;
+  const issuedOnText = payload.issuedAt ? new Date(payload.issuedAt).toLocaleString() : new Date().toLocaleString();
+  const entries: Array<[string, string | null | undefined]> = [
+    ["Patient", payload.patientName ?? null],
+    ["Certificate type", payload.certificateType],
+    ["From", payload.fromDate],
+    ["To", payload.toDate],
+    ["Remarks", payload.remarks],
+    ["Certificate number", payload.certificateNo],
+    ["Verification code", payload.verificationCode],
+    ["Issued at", issuedOnText],
+    ["Issued by", payload.issuer.fullName],
+    ["Issuer rank", payload.issuer.rank],
+    ["Issuer contact", payload.issuer.email],
+    ["Issuer phone", payload.issuer.phone],
+    ["Issuer role", payload.issuer.role],
+  ];
+  const rows = entries.filter(([, value]) => value).map(([label, value]) =>
+    `<p><strong>${escapeHtml(label)}:</strong> ${escapeHtml(String(value))}</p>`).join("");
+  const logo = logoUrl ? `<img src="${escapeHtml(logoUrl)}" alt="${escapeHtml(facilityName)} logo" style="height:72px;max-width:180px;object-fit:contain;" />` : "";
+  const facilityMeta = [facilityAddress, facilityContact].filter(Boolean).map((text) => `<p>${escapeHtml(text!)}</p>`).join("");
+  child.document.write(`<!doctype html><html><head><title>${escapeHtml("Medical certificate")}</title><style>body{font:16px sans-serif;max-width:820px;margin:32px auto;padding:24px}.header{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;border-bottom:2px solid #222;padding-bottom:12px;margin-bottom:16px}.header h1{margin:0 0 6px 0}.header p{margin:2px 0;color:#333}.section-title{font-size:20px;margin:0 0 12px 0}p{margin:10px 0}.print-btn{margin-top:20px}@media print{.print-btn{display:none}}</style></head><body><div class="header"><div><h1>${escapeHtml(facilityName)}</h1>${facilityMeta}</div>${logo}</div><h2 class="section-title">Medical Certificate</h2>${rows}<button class="print-btn" onclick="window.print()">Print</button></body></html>`);
   child.document.close();
 };
 
@@ -320,7 +376,7 @@ function parseCsv(text: string): Array<Record<string, string>> {
 }
 
 export function ClinicalPage() {
-  const { data: identity } = useGetIdentity<{ roles?: string[] }>();
+  const { data: identity } = useGetIdentity<IdentityProfile>();
   const isAdmin = (identity?.roles ?? []).some((role) => role === "super_admin" || role === "hospital_admin");
   const [tab, setTab] = useState<"triage" | "workbench" | "formulary" | "policies">("triage");
   const [visits, setVisits] = useState<VisitRow[]>([]);
@@ -875,18 +931,38 @@ export function ClinicalPage() {
   };
   const issueCertificate = () => withBusy(async () => {
     if (!encounterId) return;
-    const result = await clinicalRequest<{ certificateNo: string; verificationCode: string; certType: string; fromDate: string; toDate: string | null; remarks: string | null }>(
+    const [result, facility, me] = await Promise.all([
+      clinicalRequest<{ certificateNo: string; verificationCode: string; certType: string; fromDate: string; toDate: string | null; remarks: string | null; issuedAt?: string | null }>(
       `encounters/${encounterId}/medical-certificates`, { method: "POST", body: certificate },
-    );
-    printDocument("Medical certificate", [
-      ["Patient", selectedVisit?.patientName],
-      ["Certificate type", result.data.certType.replaceAll("_", " ")],
-      ["From", result.data.fromDate],
-      ["To", result.data.toDate],
-      ["Remarks", result.data.remarks],
-      ["Certificate number", result.data.certificateNo],
-      ["Verification code", result.data.verificationCode],
+      ),
+      clinicalRequest<SetupRecord>("facility").then((response) => response.data).catch(() => null),
+      fetchMe().catch(() => null),
     ]);
+    const linkedStaff = me?.staff ?? null;
+    const issuerFullName = linkedStaff
+      ? `${linkedStaff.firstName} ${linkedStaff.lastName}`.trim()
+      : identity?.fullName?.trim()
+      || [identity?.firstName, identity?.lastName].filter(Boolean).join(" ").trim()
+      || "Clinical staff";
+    const issuerRole = linkedStaff?.jobRoleName ?? linkedStaff?.position ?? null;
+    printMedicalCertificateDocument({
+      patientName: selectedVisit?.patientName,
+      certificateType: result.data.certType.replaceAll("_", " "),
+      fromDate: result.data.fromDate,
+      toDate: result.data.toDate,
+      remarks: result.data.remarks,
+      certificateNo: result.data.certificateNo,
+      verificationCode: result.data.verificationCode,
+      issuedAt: result.data.issuedAt ?? null,
+      facility,
+      issuer: {
+        fullName: issuerFullName,
+        email: linkedStaff?.email ?? identity?.email ?? null,
+        role: issuerRole,
+        rank: linkedStaff?.position ?? null,
+        phone: linkedStaff?.phone ?? null,
+      },
+    });
   }, "Medical certificate issued.");
 
   const updateTask = (id: string, action: "acknowledge" | "resolve") => withBusy(async () => {
@@ -1179,14 +1255,14 @@ export function ClinicalPage() {
             <div className="max-w-sm space-y-2"><Label>Encounter type</Label>
               <Select value={encounterType} onValueChange={setEncounterType}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{encounterTypes.map((item) => <SelectItem key={item} value={item}>{item.replaceAll("_", " ")}</SelectItem>)}</SelectContent></Select>
             </div>
-            <Button disabled={busy || !visitId} onClick={() => void startEncounter()}>Open encounter</Button>
+            <Button disabled={busy || !visitId} className="cursor-pointer" onClick={() => void startEncounter()}>Open encounter</Button>
           </CardContent></Card>
         ) : (
           <div className="space-y-6">
             <Card><CardHeader><CardTitle className="flex flex-wrap items-center justify-between gap-2">
               <span>{selectedVisit?.patientName} · {encounterData.status}</span>
               <div className="flex gap-2"><Badge variant={encounterData.status === "SIGNED" ? "default" : "secondary"}>{encounterData.status}</Badge>
-                {encounterData.status === "OPEN" ? <Button size="sm" disabled={busy} onClick={() => void signEncounter()}>Sign encounter</Button> : null}
+                {encounterData.status === "OPEN" ? <Button size="sm" disabled={busy} className="cursor-pointer" onClick={() => void signEncounter()}>Sign encounter</Button> : null}
               </div>
             </CardTitle></CardHeader><CardContent className="text-sm text-muted-foreground">
               {encounterData.chiefComplaint || selectedVisit?.unitName || "Outpatient encounter"} · {selectedVisit?.visit.visitType} · {selectedVisit?.visit.payerType}
@@ -1206,7 +1282,7 @@ export function ClinicalPage() {
                 <div className="space-y-2"><Label htmlFor="soap-plan">Plan</Label>
                   <Textarea id="soap-plan" value={soap.plan} onChange={(event) => setSoap({ ...soap, plan: event.target.value })} rows={3} />
                 </div>
-                <Button disabled={busy || !Object.values(soap).some((value) => value.trim())} onClick={() => void createSoapNote()}>
+                <Button disabled={busy || !Object.values(soap).some((value) => value.trim())}  className="cursor-pointer" onClick={() => void createSoapNote()}>
                   {savingSoapNote ? <span className="inline-flex items-center gap-2"><PageLoader inline />Saving note...</span> : "Save draft note"}
                 </Button>
               </CardContent></Card>
@@ -1267,7 +1343,7 @@ export function ClinicalPage() {
                   ] as const).map(([key, label]) => <div className="space-y-1" key={key}><Label>{label}</Label>
                     <Input type="number" step="any" value={vitals[key]} onChange={(event) => setVitals({ ...vitals, [key]: event.target.value })} /></div>)}
                 </div>
-                <Button variant="outline" disabled={busy} onClick={() => void saveEncounterVitals()}>
+                <Button variant="outline" disabled={busy} className="cursor-pointer" onClick={() => void saveEncounterVitals()}>
                   {savingEncounterVitals ? <span className="inline-flex items-center gap-2"><PageLoader inline />Saving vitals...</span> : "Record vitals & calculate EWS"}
                 </Button>
                 <div className="space-y-2">{encounterData.vitals.map((row) => <p key={row.id} className="text-sm">
@@ -1283,7 +1359,7 @@ export function ClinicalPage() {
                 </div>
                 <AsyncClinicalPicker value={investigationChoice} onChange={setInvestigationChoice} placeholder={orderType === "PROCEDURE" ? "Search procedures" : "Search investigations"} searchPlaceholder={orderType === "PROCEDURE" ? "Search procedures by G-DRG or name" : "Search investigations by G-DRG or name"} search={findInvestigations} />
                 <Textarea value={orderNotes} onChange={(event) => setOrderNotes(event.target.value)} rows={2} placeholder="Clinical indication / notes" />
-                <Button disabled={busy} onClick={() => void runWithSafety(createOrder).catch((error: unknown) => toast.error(errorMessage(error, "Order could not be placed.")))}>
+                <Button disabled={busy} className="cursor-pointer" onClick={() => void runWithSafety(createOrder).catch((error: unknown) => toast.error(errorMessage(error, "Order could not be placed.")))}>
                   {savingOrder ? <span className="inline-flex items-center gap-2"><PageLoader inline />Saving order...</span> : "Place order"}
                 </Button>
                 <ul className="space-y-2 text-sm">{encounterData.orders.map((order) => <li key={order.id} className="flex items-start justify-between gap-2 rounded border p-2">
@@ -1327,7 +1403,7 @@ export function ClinicalPage() {
                   <div className="space-y-1"><Label>Prescription expiry</Label><Input type="date" value={rx.validUntil} readOnly /></div>
                 </div>
                 <Input aria-label="Prescription instructions" value={rx.instructions} onChange={(event) => setRx({ ...rx, instructions: event.target.value })} placeholder="Patient instructions / PRN reason" />
-                <Button disabled={busy || !drugChoice || !rx.dose || !rx.doseUnit || !rx.route || !rx.quantity || !rx.validUntil} onClick={() => void runWithSafety(createPrescription).catch((error: unknown) => toast.error(errorMessage(error, "Prescription could not be saved.")))}>
+                <Button disabled={busy || !drugChoice || !rx.dose || !rx.doseUnit || !rx.route || !rx.quantity || !rx.validUntil} className="cursor-pointer" onClick={() => void runWithSafety(createPrescription).catch((error: unknown) => toast.error(errorMessage(error, "Prescription could not be saved.")))}>
                   {savingPrescriptionDraft ? <span className="inline-flex items-center gap-2"><PageLoader inline />Saving prescription...</span> : "Create prescription draft"}
                 </Button>
                 <div className="space-y-2">{encounterData.prescriptions.map((record) => <div key={record.id} className="rounded border p-3 text-sm">
@@ -1363,7 +1439,7 @@ export function ClinicalPage() {
                   <Select value={referral.urgency} onValueChange={(urgency) => setReferral({ ...referral, urgency })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{["ROUTINE", "URGENT", "EMERGENCY"].map((item) => <SelectItem key={item} value={item}>{item}</SelectItem>)}</SelectContent></Select>
                   <Textarea value={referral.reason} onChange={(event) => setReferral({ ...referral, reason: event.target.value })} placeholder="Referral reason" />
                 </div> : null}
-                <Button disabled={busy || (disposition === "FOLLOW_UP" && !followUpDate) || (disposition === "ADMITTED" && !requestedUnitId) || (disposition === "REFERRED_OUT" && !referral.reason.trim())} onClick={() => void saveDisposition()}>
+                <Button disabled={busy || (disposition === "FOLLOW_UP" && !followUpDate) || (disposition === "ADMITTED" && !requestedUnitId) || (disposition === "REFERRED_OUT" && !referral.reason.trim())} className="cursor-pointer" onClick={() => void saveDisposition()}>
                   {savingDisposition ? <span className="inline-flex items-center gap-2"><PageLoader inline />Saving disposition...</span> : "Save disposition"}
                 </Button>
               </CardContent></Card>
@@ -1372,7 +1448,7 @@ export function ClinicalPage() {
                 <Select value={certificate.certType} onValueChange={(certType) => setCertificate({ ...certificate, certType })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{["SICK_LEAVE", "FITNESS", "ATTENDANCE", "MATERNITY"].map((item) => <SelectItem key={item} value={item}>{item.replaceAll("_", " ")}</SelectItem>)}</SelectContent></Select>
                 <div className="grid gap-3 sm:grid-cols-2"><div className="space-y-1"><Label>From</Label><Input type="date" value={certificate.fromDate} onChange={(event) => setCertificate({ ...certificate, fromDate: event.target.value })} /></div><div className="space-y-1"><Label>To</Label><Input type="date" value={certificate.toDate} onChange={(event) => setCertificate({ ...certificate, toDate: event.target.value })} /></div></div>
                 <Textarea value={certificate.remarks} onChange={(event) => setCertificate({ ...certificate, remarks: event.target.value })} placeholder="Certificate remarks" />
-                <Button variant="outline" disabled={busy} onClick={() => void issueCertificate()}><Printer className="mr-2 size-4" />Issue & print</Button>
+                <Button variant="outline" disabled={busy} className="cursor-pointer" onClick={() => void issueCertificate()}><Printer className="mr-2 size-4" />Issue & print</Button>
               </CardContent></Card>
             </div> : null}
 
@@ -1399,7 +1475,7 @@ export function ClinicalPage() {
               <Input type="number" min="0" step="any" value={medicineForm.topup} onChange={(event) => setMedicineForm({ ...medicineForm, topup: event.target.value })} placeholder="Top-up" />
               <Input type="number" min="0" step="any" value={medicineForm.selfTariff} onChange={(event) => setMedicineForm({ ...medicineForm, selfTariff: event.target.value })} placeholder="Self tariff" />
             </div>
-            <Button disabled={busy || !medicineForm.code.trim() || !medicineForm.name.trim()} onClick={() => void saveMedicine()}>Add medicine</Button>
+            <Button disabled={busy || !medicineForm.code.trim() || !medicineForm.name.trim()} className="cursor-pointer" onClick={() => void saveMedicine()}>Add medicine</Button>
             <div className="space-y-2 text-sm">
               {medicines.map((row) => <div key={row.id} className="rounded border p-2">{row.code} · {row.name}{row.strength ? ` · ${row.strength}` : ""}{row.brand ? ` · ${row.brand}` : ""}</div>)}
             </div>
@@ -1413,7 +1489,7 @@ export function ClinicalPage() {
               <Input type="number" min="0" step="any" value={investigationForm.topup} onChange={(event) => setInvestigationForm({ ...investigationForm, topup: event.target.value })} placeholder="Top-up" />
               <Input type="number" min="0" step="any" value={investigationForm.selfTariff} onChange={(event) => setInvestigationForm({ ...investigationForm, selfTariff: event.target.value })} placeholder="Self tariff" />
             </div>
-            <Button disabled={busy || !investigationForm.gDrg.trim() || !investigationForm.name.trim()} onClick={() => void saveInvestigation()}>Add investigation</Button>
+            <Button disabled={busy || !investigationForm.gDrg.trim() || !investigationForm.name.trim()} className="cursor-pointer" onClick={() => void saveInvestigation()}>Add investigation</Button>
             <div className="space-y-2 text-sm">
               {investigations.map((row) => <div key={row.id} className="rounded border p-2">{row.gDrg} · {row.name}</div>)}
             </div>
@@ -1427,7 +1503,7 @@ export function ClinicalPage() {
               <Input type="number" min="0" step="any" value={procedureForm.topup} onChange={(event) => setProcedureForm({ ...procedureForm, topup: event.target.value })} placeholder="Top-up" />
               <Input type="number" min="0" step="any" value={procedureForm.selfTariff} onChange={(event) => setProcedureForm({ ...procedureForm, selfTariff: event.target.value })} placeholder="Self tariff" />
             </div>
-            <Button disabled={busy || !procedureForm.gDrg.trim() || !procedureForm.name.trim()} onClick={() => void saveProcedure()}>Add procedure</Button>
+            <Button disabled={busy || !procedureForm.gDrg.trim() || !procedureForm.name.trim()} className="cursor-pointer" onClick={() => void saveProcedure()}>Add procedure</Button>
             <div className="space-y-2 text-sm">
               {procedures.map((row) => <div key={row.id} className="rounded border p-2">{row.gDrg} · {row.name}</div>)}
             </div>
@@ -1439,7 +1515,7 @@ export function ClinicalPage() {
             <Input value={interactions.effect} onChange={(event) => setInteractions({ ...interactions, effect: event.target.value })} placeholder="Clinical effect" />
             <Input value={interactions.management} onChange={(event) => setInteractions({ ...interactions, management: event.target.value })} placeholder="Management guidance" />
             <Input value={interactions.source} onChange={(event) => setInteractions({ ...interactions, source: event.target.value })} placeholder="Evidence source" />
-            <Button disabled={busy || !interactions.genericA.trim() || !interactions.genericB.trim()} onClick={() => void saveInteraction()}>Add interaction</Button>
+            <Button disabled={busy || !interactions.genericA.trim() || !interactions.genericB.trim()} className="cursor-pointer" onClick={() => void saveInteraction()}>Add interaction</Button>
           </CardContent></Card>
           <Card><CardHeader><CardTitle>Import ICD-10 reference</CardTitle></CardHeader><CardContent className="space-y-3">
             <p className="text-sm text-muted-foreground">CSV headers: code, title, chapter, block, is_notifiable, sex_restriction. Import only an authorized ICD-10 dataset.</p>
@@ -1459,7 +1535,7 @@ export function ClinicalPage() {
             <Input value={policyForm.name} onChange={(event) => setPolicyForm({ ...policyForm, name: event.target.value })} placeholder="Policy name" />
             <div className="grid grid-cols-2 gap-3"><div className="space-y-1"><Label>Version</Label><Input type="number" min="1" value={policyForm.version} onChange={(event) => setPolicyForm({ ...policyForm, version: event.target.value })} /></div><div className="space-y-1"><Label>Effective from</Label><Input type="date" value={policyForm.effectiveFrom} onChange={(event) => setPolicyForm({ ...policyForm, effectiveFrom: event.target.value })} /></div></div>
             <Textarea value={policyForm.rules} onChange={(event) => setPolicyForm({ ...policyForm, rules: event.target.value })} rows={10} placeholder={'{"parameters":{},"bands":{"mediumMin":0,"highMin":1}}'} />
-            <Button disabled={busy || !policyForm.code || !policyForm.name || !policyForm.rules} onClick={() => void savePolicy()}>
+            <Button disabled={busy || !policyForm.code || !policyForm.name || !policyForm.rules} className="cursor-pointer" onClick={() => void savePolicy()}>
               {savingPolicy ? <span className="inline-flex items-center gap-2"><PageLoader inline />Saving policy...</span> : "Save approved policy version"}
             </Button>
           </CardContent></Card>
@@ -1467,7 +1543,7 @@ export function ClinicalPage() {
             {policies.map((policy) => <div key={policy.id} className="flex items-center justify-between gap-3 rounded border p-3">
               <div><p className="font-medium">{policy.name} · v{policy.version}</p><p className="text-sm text-muted-foreground">{policy.code} · Effective {policy.effectiveFrom}</p></div>
               <div className="flex items-center gap-2"><Badge variant={policy.active ? "default" : "secondary"}>{policy.active ? "Active" : "Inactive"}</Badge>
-                <Button size="sm" variant="outline" disabled={busy} onClick={() => void setPolicyActive(policy)}>{policy.active ? "Deactivate" : "Activate"}</Button></div>
+                <Button size="sm" variant="outline" disabled={busy} className="cursor-pointer" onClick={() => void setPolicyActive(policy)}>{policy.active ? "Deactivate" : "Activate"}</Button></div>
             </div>)}
             {policies.length === 0 ? <p className="text-sm text-muted-foreground">No configured EWS policy.</p> : null}
           </CardContent></Card>
