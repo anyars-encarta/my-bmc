@@ -24,6 +24,7 @@ import { RegistryError, errorMessage, withQuery } from "@/lib/patients-api";
 import { clinicalRequest } from "@/lib/clinical-api";
 import { useDebouncedValue } from "@/hooks/use-registry";
 import { useGetIdentity } from "@refinedev/core";
+import PageLoader from "@/components/PageLoader";
 
 type VisitRow = {
   visit: { id: string; visitType: string; payerType: string; currentUnitId: string | null; openedAt: string; status: string };
@@ -1112,7 +1113,7 @@ export function ClinicalPage() {
               </div>
               <div className="space-y-2"><Label>Triage notes</Label><Textarea value={triage.notes} onChange={(event) => setTriage({ ...triage, notes: event.target.value })} rows={2} /></div>
               <Button disabled={busy || !visitId || !triage.complaint.trim()} onClick={() => void saveTriage()}>
-                {savingTriage ? "Saving triage..." : "Save triage & calculate EWS"}
+                {savingTriage ? <span className="inline-flex items-center gap-2"><PageLoader inline />Saving triage...</span> : "Save triage & calculate EWS"}
               </Button>
               {policies.length === 0 ? <p className="text-sm text-destructive">No EWS policy is configured. An administrator must load a clinically approved policy before saving vitals.</p> : null}
             </CardContent>
@@ -1206,7 +1207,7 @@ export function ClinicalPage() {
                   <Textarea id="soap-plan" value={soap.plan} onChange={(event) => setSoap({ ...soap, plan: event.target.value })} rows={3} />
                 </div>
                 <Button disabled={busy || !Object.values(soap).some((value) => value.trim())} onClick={() => void createSoapNote()}>
-                  {savingSoapNote ? "Saving note..." : "Save draft note"}
+                  {savingSoapNote ? <span className="inline-flex items-center gap-2"><PageLoader inline />Saving note...</span> : "Save draft note"}
                 </Button>
               </CardContent></Card>
 
@@ -1214,7 +1215,7 @@ export function ClinicalPage() {
                 <AsyncClinicalPicker value={diagnosisChoice} onChange={setDiagnosisChoice} placeholder="Search diagnosis" searchPlaceholder="Search code or diagnosis" search={findIcdCodes} />
                 <div className="flex gap-3"><Select value={diagnosisType} onValueChange={setDiagnosisType}><SelectTrigger className="max-w-48"><SelectValue /></SelectTrigger><SelectContent>{["PRIMARY", "SECONDARY", "DIFFERENTIAL"].map((item) => <SelectItem key={item} value={item}>{item}</SelectItem>)}</SelectContent></Select>
                   <Button disabled={busy || !diagnosisChoice} className="cursor-pointer" onClick={() => void addDiagnosis()}>
-                    {savingDiagnosis ? "Saving diagnosis..." : "Add diagnosis"}
+                    {savingDiagnosis ? <span className="inline-flex items-center gap-2"><PageLoader inline />Saving diagnosis...</span> : "Add diagnosis"}
                   </Button>
                 </div>
                 <ul className="space-y-2 text-sm">{encounterData.diagnoses.filter((row) => row.status === "ACTIVE").map((row) =>
@@ -1228,7 +1229,9 @@ export function ClinicalPage() {
                       onClick={() => void removeDiagnosis(row.id)}
                     >
                       <Trash2 className="mr-1 size-4" />
-                      {removingTarget?.entity === "diagnosis" && removingTarget.id === row.id ? "Removing..." : "Remove"}
+                      {removingTarget?.entity === "diagnosis" && removingTarget.id === row.id
+                        ? <span className="inline-flex items-center gap-2"><PageLoader inline />Removing...</span>
+                        : "Remove"}
                     </Button>
                   </li>)}</ul>
               </CardContent></Card>
@@ -1265,7 +1268,7 @@ export function ClinicalPage() {
                     <Input type="number" step="any" value={vitals[key]} onChange={(event) => setVitals({ ...vitals, [key]: event.target.value })} /></div>)}
                 </div>
                 <Button variant="outline" disabled={busy} onClick={() => void saveEncounterVitals()}>
-                  {savingEncounterVitals ? "Saving vitals..." : "Record vitals & calculate EWS"}
+                  {savingEncounterVitals ? <span className="inline-flex items-center gap-2"><PageLoader inline />Saving vitals...</span> : "Record vitals & calculate EWS"}
                 </Button>
                 <div className="space-y-2">{encounterData.vitals.map((row) => <p key={row.id} className="text-sm">
                   {new Date(row.recordedAt).toLocaleString()} · EWS {row.ewsScore ?? "—"} <Badge variant={row.ewsBand === "HIGH" ? "destructive" : "secondary"}>{row.ewsBand ?? "—"}</Badge>
@@ -1281,7 +1284,7 @@ export function ClinicalPage() {
                 <AsyncClinicalPicker value={investigationChoice} onChange={setInvestigationChoice} placeholder={orderType === "PROCEDURE" ? "Search procedures" : "Search investigations"} searchPlaceholder={orderType === "PROCEDURE" ? "Search procedures by G-DRG or name" : "Search investigations by G-DRG or name"} search={findInvestigations} />
                 <Textarea value={orderNotes} onChange={(event) => setOrderNotes(event.target.value)} rows={2} placeholder="Clinical indication / notes" />
                 <Button disabled={busy} onClick={() => void runWithSafety(createOrder).catch((error: unknown) => toast.error(errorMessage(error, "Order could not be placed.")))}>
-                  {savingOrder ? "Saving order..." : "Place order"}
+                  {savingOrder ? <span className="inline-flex items-center gap-2"><PageLoader inline />Saving order...</span> : "Place order"}
                 </Button>
                 <ul className="space-y-2 text-sm">{encounterData.orders.map((order) => <li key={order.id} className="flex items-start justify-between gap-2 rounded border p-2">
                   <span>
@@ -1297,7 +1300,9 @@ export function ClinicalPage() {
                       onClick={() => openOrderRemovalDialog(order.id)}
                     >
                       <Trash2 className="mr-1 size-4" />
-                      {removingTarget?.entity === "order" && removingTarget.id === order.id ? "Removing..." : "Remove"}
+                      {removingTarget?.entity === "order" && removingTarget.id === order.id
+                        ? <span className="inline-flex items-center gap-2"><PageLoader inline />Removing...</span>
+                        : "Remove"}
                     </Button>
                   ) : null}
                 </li>)}</ul>
@@ -1323,13 +1328,13 @@ export function ClinicalPage() {
                 </div>
                 <Input aria-label="Prescription instructions" value={rx.instructions} onChange={(event) => setRx({ ...rx, instructions: event.target.value })} placeholder="Patient instructions / PRN reason" />
                 <Button disabled={busy || !drugChoice || !rx.dose || !rx.doseUnit || !rx.route || !rx.quantity || !rx.validUntil} onClick={() => void runWithSafety(createPrescription).catch((error: unknown) => toast.error(errorMessage(error, "Prescription could not be saved.")))}>
-                  {savingPrescriptionDraft ? "Saving prescription..." : "Create prescription draft"}
+                  {savingPrescriptionDraft ? <span className="inline-flex items-center gap-2"><PageLoader inline />Saving prescription...</span> : "Create prescription draft"}
                 </Button>
                 <div className="space-y-2">{encounterData.prescriptions.map((record) => <div key={record.id} className="rounded border p-3 text-sm">
                   <div className="flex justify-between gap-2"><strong>{record.status}</strong><span>{record.validUntil ?? "No expiry date"}</span></div>
                   <p>{record.items.length} medication item(s)</p>
                   <div className="flex gap-2">
-                    {record.status === "DRAFT" ? <Button size="sm" disabled={busy} onClick={() => void issuePrescription(record.id)}>Issue prescription</Button> : null}
+                    {record.status === "DRAFT" ? <Button size="sm" disabled={busy} className="cursor-pointer" onClick={() => void issuePrescription(record.id)}>Issue prescription</Button> : null}
                     {["DRAFT", "ISSUED", "PARTIALLY_DISPENSED"].includes(record.status) ? (
                       <Button
                         size="sm"
@@ -1339,7 +1344,9 @@ export function ClinicalPage() {
                         onClick={() => openPrescriptionRemovalDialog(record.id)}
                       >
                         <Trash2 className="mr-1 size-4" />
-                        {removingTarget?.entity === "prescription" && removingTarget.id === record.id ? "Removing..." : "Remove"}
+                        {removingTarget?.entity === "prescription" && removingTarget.id === record.id
+                          ? <span className="inline-flex items-center gap-2"><PageLoader inline />Removing...</span>
+                          : "Remove"}
                       </Button>
                     ) : null}
                   </div>
@@ -1357,7 +1364,7 @@ export function ClinicalPage() {
                   <Textarea value={referral.reason} onChange={(event) => setReferral({ ...referral, reason: event.target.value })} placeholder="Referral reason" />
                 </div> : null}
                 <Button disabled={busy || (disposition === "FOLLOW_UP" && !followUpDate) || (disposition === "ADMITTED" && !requestedUnitId) || (disposition === "REFERRED_OUT" && !referral.reason.trim())} onClick={() => void saveDisposition()}>
-                  {savingDisposition ? "Saving disposition..." : "Save disposition"}
+                  {savingDisposition ? <span className="inline-flex items-center gap-2"><PageLoader inline />Saving disposition...</span> : "Save disposition"}
                 </Button>
               </CardContent></Card>
 
@@ -1453,7 +1460,7 @@ export function ClinicalPage() {
             <div className="grid grid-cols-2 gap-3"><div className="space-y-1"><Label>Version</Label><Input type="number" min="1" value={policyForm.version} onChange={(event) => setPolicyForm({ ...policyForm, version: event.target.value })} /></div><div className="space-y-1"><Label>Effective from</Label><Input type="date" value={policyForm.effectiveFrom} onChange={(event) => setPolicyForm({ ...policyForm, effectiveFrom: event.target.value })} /></div></div>
             <Textarea value={policyForm.rules} onChange={(event) => setPolicyForm({ ...policyForm, rules: event.target.value })} rows={10} placeholder={'{"parameters":{},"bands":{"mediumMin":0,"highMin":1}}'} />
             <Button disabled={busy || !policyForm.code || !policyForm.name || !policyForm.rules} onClick={() => void savePolicy()}>
-              {savingPolicy ? "Saving policy..." : "Save approved policy version"}
+              {savingPolicy ? <span className="inline-flex items-center gap-2"><PageLoader inline />Saving policy...</span> : "Save approved policy version"}
             </Button>
           </CardContent></Card>
           <Card><CardHeader><CardTitle>Configured versions</CardTitle></CardHeader><CardContent className="space-y-3">
@@ -1496,7 +1503,7 @@ export function ClinicalPage() {
             </Button>
             <Button type="button" className="cursor-pointer" disabled={busy} onClick={confirmRemovalWithReason}>
               {removalRequest && removingTarget?.entity === removalRequest.entityLabel && removingTarget.id === removalRequest.id
-                ? "Removing..."
+                ? <span className="inline-flex items-center gap-2"><PageLoader inline />Removing...</span>
                 : "Confirm removal"}
             </Button>
           </DialogFooter>
