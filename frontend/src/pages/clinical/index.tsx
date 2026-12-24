@@ -361,6 +361,10 @@ export function ClinicalPage() {
   const [busy, setBusy] = useState(false);
   const [savingTriage, setSavingTriage] = useState(false);
   const [savingSoapNote, setSavingSoapNote] = useState(false);
+  const [savingDiagnosis, setSavingDiagnosis] = useState(false);
+  const [savingEncounterVitals, setSavingEncounterVitals] = useState(false);
+  const [savingOrder, setSavingOrder] = useState(false);
+  const [savingPrescriptionDraft, setSavingPrescriptionDraft] = useState(false);
   const [savingDisposition, setSavingDisposition] = useState(false);
   const [savingPolicy, setSavingPolicy] = useState(false);
   const [policyForm, setPolicyForm] = useState({ code: "", name: "", version: "1", effectiveFrom: new Date().toISOString().slice(0, 10), rules: "" });
@@ -679,73 +683,97 @@ export function ClinicalPage() {
       setSavingSoapNote(false);
     }
   };
-  const addDiagnosis = () => withBusy(async () => {
-    if (!encounterId || !diagnosisChoice) return;
-    await clinicalRequest(`encounters/${encounterId}/diagnoses`, {
-      method: "POST",
-      body: {
-        icd10Code: diagnosisChoice.id,
-        icd11SearchTerm: diagnosisChoice.searchTerm,
-        codeSystem: "ICD-11",
-        diagnosisType,
-        certainty: "PROVISIONAL",
-        isNewCase: true,
-      },
-    });
-    setDiagnosisChoice(null);
-  }, "Diagnosis added.");
-  const saveEncounterVitals = () => withBusy(async () => {
-    if (!encounterId) return;
-    const result = await clinicalRequest<{ ews: { score: number; band: string }; taskId: string | null }>(`encounters/${encounterId}/vitals`, {
-      method: "POST", body: buildVitals(),
-    });
-    toast[result.data.ews.band === "HIGH" ? "error" : "success"](
-      `Vitals recorded · EWS ${result.data.ews.score} (${result.data.ews.band})${result.data.taskId ? " · nurse task raised" : ""}`,
-    );
-    setVitals(EMPTY_VITALS);
-  });
-  const createOrder = (overrides: SafetyOverride[]) => withBusy(async () => {
-    if (!encounterId) return;
-    if ((orderType === "LAB" || orderType === "PROCEDURE") && !investigationChoice) {
-      toast.error(`Select a ${orderType === "LAB" ? "lab investigation" : "procedure"} from the configured list.`);
-      return;
+  const addDiagnosis = async () => {
+    setSavingDiagnosis(true);
+    try {
+      await withBusy(async () => {
+        if (!encounterId || !diagnosisChoice) return;
+        await clinicalRequest(`encounters/${encounterId}/diagnoses`, {
+          method: "POST",
+          body: {
+            icd10Code: diagnosisChoice.id,
+            icd11SearchTerm: diagnosisChoice.searchTerm,
+            codeSystem: "ICD-11",
+            diagnosisType,
+            certainty: "PROVISIONAL",
+            isNewCase: true,
+          },
+        });
+        setDiagnosisChoice(null);
+      }, "Diagnosis added.");
+    } finally {
+      setSavingDiagnosis(false);
     }
-    await clinicalRequest(`encounters/${encounterId}/orders`, {
-      method: "POST",
-      body: {
-        orderType,
-        priority: orderPriority,
-        serviceItemId: null,
-        clinicalIndication: investigationChoice?.label ?? null,
-        notes: orderNotes || null,
-        overrides,
-      },
-    });
-    setOrderNotes("");
-    setInvestigationChoice(null);
+  };
+  const saveEncounterVitals = async () => {
+    setSavingEncounterVitals(true);
+    try {
+      await withBusy(async () => {
+        if (!encounterId) return;
+        const result = await clinicalRequest<{ ews: { score: number; band: string }; taskId: string | null }>(`encounters/${encounterId}/vitals`, {
+          method: "POST", body: buildVitals(),
+        });
+        toast[result.data.ews.band === "HIGH" ? "error" : "success"](
+          `Vitals recorded · EWS ${result.data.ews.score} (${result.data.ews.band})${result.data.taskId ? " · nurse task raised" : ""}`,
+        );
+        setVitals(EMPTY_VITALS);
+      });
+    } finally {
+      setSavingEncounterVitals(false);
+    }
+  };
+  const createOrder = (overrides: SafetyOverride[]) => withBusy(async () => {
+    setSavingOrder(true);
+    try {
+      if (!encounterId) return;
+      if ((orderType === "LAB" || orderType === "PROCEDURE") && !investigationChoice) {
+        toast.error(`Select a ${orderType === "LAB" ? "lab investigation" : "procedure"} from the configured list.`);
+        return;
+      }
+      await clinicalRequest(`encounters/${encounterId}/orders`, {
+        method: "POST",
+        body: {
+          orderType,
+          priority: orderPriority,
+          serviceItemId: null,
+          clinicalIndication: investigationChoice?.label ?? null,
+          notes: orderNotes || null,
+          overrides,
+        },
+      });
+      setOrderNotes("");
+      setInvestigationChoice(null);
+    } finally {
+      setSavingOrder(false);
+    }
   }, "Clinical order placed.", true);
   const createPrescription = (overrides: SafetyOverride[]) => withBusy(async () => {
-    if (!encounterId || !drugChoice) return;
-    await clinicalRequest(`encounters/${encounterId}/prescriptions`, {
-      method: "POST",
-      body: {
-        items: [{
-          drugId: drugChoice.id,
-          dose: Number(rx.dose),
-          doseUnit: rx.doseUnit,
-          frequencyCode: rx.frequencyCode,
-          route: rx.route,
-          durationDays: Number(rx.durationDays),
-          quantityPrescribed: Number(rx.quantity),
-          instructions: rx.instructions || null,
-          isPrn: rx.frequencyCode === "PRN",
-          prnReason: rx.frequencyCode === "PRN" ? rx.instructions : null,
-        }],
-        validUntil: rx.validUntil,
-        overrides,
-      },
-    });
-    setDrugChoice(null);
+    setSavingPrescriptionDraft(true);
+    try {
+      if (!encounterId || !drugChoice) return;
+      await clinicalRequest(`encounters/${encounterId}/prescriptions`, {
+        method: "POST",
+        body: {
+          items: [{
+            drugId: drugChoice.id,
+            dose: Number(rx.dose),
+            doseUnit: rx.doseUnit,
+            frequencyCode: rx.frequencyCode,
+            route: rx.route,
+            durationDays: Number(rx.durationDays),
+            quantityPrescribed: Number(rx.quantity),
+            instructions: rx.instructions || null,
+            isPrn: rx.frequencyCode === "PRN",
+            prnReason: rx.frequencyCode === "PRN" ? rx.instructions : null,
+          }],
+          validUntil: rx.validUntil,
+          overrides,
+        },
+      });
+      setDrugChoice(null);
+    } finally {
+      setSavingPrescriptionDraft(false);
+    }
   }, "Prescription saved as a draft.", true);
   const issuePrescription = (id: string) => withBusy(async () => {
     await clinicalRequest(`prescriptions/${id}/issue`, { method: "POST", body: {} });
@@ -1185,7 +1213,9 @@ export function ClinicalPage() {
               <Card><CardHeader><CardTitle>Diagnosis · ICD-11</CardTitle></CardHeader><CardContent className="space-y-4">
                 <AsyncClinicalPicker value={diagnosisChoice} onChange={setDiagnosisChoice} placeholder="Search diagnosis" searchPlaceholder="Search code or diagnosis" search={findIcdCodes} />
                 <div className="flex gap-3"><Select value={diagnosisType} onValueChange={setDiagnosisType}><SelectTrigger className="max-w-48"><SelectValue /></SelectTrigger><SelectContent>{["PRIMARY", "SECONDARY", "DIFFERENTIAL"].map((item) => <SelectItem key={item} value={item}>{item}</SelectItem>)}</SelectContent></Select>
-                  <Button disabled={busy || !diagnosisChoice} className="cursor-pointer" onClick={() => void addDiagnosis()}>Add diagnosis</Button>
+                  <Button disabled={busy || !diagnosisChoice} className="cursor-pointer" onClick={() => void addDiagnosis()}>
+                    {savingDiagnosis ? "Saving diagnosis..." : "Add diagnosis"}
+                  </Button>
                 </div>
                 <ul className="space-y-2 text-sm">{encounterData.diagnoses.filter((row) => row.status === "ACTIVE").map((row) =>
                   <li key={row.id} className="flex items-start justify-between gap-2 rounded border p-2">
@@ -1234,7 +1264,9 @@ export function ClinicalPage() {
                   ] as const).map(([key, label]) => <div className="space-y-1" key={key}><Label>{label}</Label>
                     <Input type="number" step="any" value={vitals[key]} onChange={(event) => setVitals({ ...vitals, [key]: event.target.value })} /></div>)}
                 </div>
-                <Button variant="outline" disabled={busy} onClick={() => void saveEncounterVitals()}>Record vitals & calculate EWS</Button>
+                <Button variant="outline" disabled={busy} onClick={() => void saveEncounterVitals()}>
+                  {savingEncounterVitals ? "Saving vitals..." : "Record vitals & calculate EWS"}
+                </Button>
                 <div className="space-y-2">{encounterData.vitals.map((row) => <p key={row.id} className="text-sm">
                   {new Date(row.recordedAt).toLocaleString()} · EWS {row.ewsScore ?? "—"} <Badge variant={row.ewsBand === "HIGH" ? "destructive" : "secondary"}>{row.ewsBand ?? "—"}</Badge>
                   {row.pulseBpm ? ` · Pulse ${row.pulseBpm}` : ""}{row.temperatureC ? ` · Temp ${row.temperatureC}°C` : ""}{row.spo2 ? ` · SpO₂ ${row.spo2}%` : ""}
@@ -1248,7 +1280,9 @@ export function ClinicalPage() {
                 </div>
                 <AsyncClinicalPicker value={investigationChoice} onChange={setInvestigationChoice} placeholder={orderType === "PROCEDURE" ? "Search procedures" : "Search investigations"} searchPlaceholder={orderType === "PROCEDURE" ? "Search procedures by G-DRG or name" : "Search investigations by G-DRG or name"} search={findInvestigations} />
                 <Textarea value={orderNotes} onChange={(event) => setOrderNotes(event.target.value)} rows={2} placeholder="Clinical indication / notes" />
-                <Button disabled={busy} onClick={() => void runWithSafety(createOrder).catch((error: unknown) => toast.error(errorMessage(error, "Order could not be placed.")))}>Place order</Button>
+                <Button disabled={busy} onClick={() => void runWithSafety(createOrder).catch((error: unknown) => toast.error(errorMessage(error, "Order could not be placed.")))}>
+                  {savingOrder ? "Saving order..." : "Place order"}
+                </Button>
                 <ul className="space-y-2 text-sm">{encounterData.orders.map((order) => <li key={order.id} className="flex items-start justify-between gap-2 rounded border p-2">
                   <span>
                     {order.orderType}{order.clinicalIndication ? ` · ${order.clinicalIndication}` : ""} · {order.priority} · {order.status}
@@ -1288,7 +1322,9 @@ export function ClinicalPage() {
                   <div className="space-y-1"><Label>Prescription expiry</Label><Input type="date" value={rx.validUntil} readOnly /></div>
                 </div>
                 <Input aria-label="Prescription instructions" value={rx.instructions} onChange={(event) => setRx({ ...rx, instructions: event.target.value })} placeholder="Patient instructions / PRN reason" />
-                <Button disabled={busy || !drugChoice || !rx.dose || !rx.doseUnit || !rx.route || !rx.quantity || !rx.validUntil} onClick={() => void runWithSafety(createPrescription).catch((error: unknown) => toast.error(errorMessage(error, "Prescription could not be saved.")))}>Create prescription draft</Button>
+                <Button disabled={busy || !drugChoice || !rx.dose || !rx.doseUnit || !rx.route || !rx.quantity || !rx.validUntil} onClick={() => void runWithSafety(createPrescription).catch((error: unknown) => toast.error(errorMessage(error, "Prescription could not be saved.")))}>
+                  {savingPrescriptionDraft ? "Saving prescription..." : "Create prescription draft"}
+                </Button>
                 <div className="space-y-2">{encounterData.prescriptions.map((record) => <div key={record.id} className="rounded border p-3 text-sm">
                   <div className="flex justify-between gap-2"><strong>{record.status}</strong><span>{record.validUntil ?? "No expiry date"}</span></div>
                   <p>{record.items.length} medication item(s)</p>
