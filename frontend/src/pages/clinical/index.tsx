@@ -1,10 +1,18 @@
-import { AlertTriangle, ClipboardPlus, FileText, HeartPulse, Pill, Printer, RefreshCw, ShieldCheck } from "lucide-react";
+import { AlertTriangle, ClipboardPlus, FileText, HeartPulse, Pill, Printer, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -121,6 +129,16 @@ type PreparedImport = {
   type: "drug" | "icd10";
   rows: Array<Record<string, unknown>>;
   validated: boolean;
+};
+type RemovalReasonRequest = {
+  id: string;
+  entityLabel: "order" | "prescription";
+  endpoint: string;
+  successMessage: string;
+};
+type RemovingTarget = {
+  entity: "diagnosis" | "order" | "prescription";
+  id: string;
 };
 
 const EMPTY_VITALS = {
@@ -321,6 +339,9 @@ export function ClinicalPage() {
   const [drugSource] = useState("EML");
   const [preparedImport, setPreparedImport] = useState<PreparedImport | null>(null);
   const [interactions, setInteractions] = useState({ genericA: "", genericB: "", severity: "MODERATE", effect: "", management: "", source: "" });
+  const [removalRequest, setRemovalRequest] = useState<RemovalReasonRequest | null>(null);
+  const [removalReason, setRemovalReason] = useState("");
+  const [removingTarget, setRemovingTarget] = useState<RemovingTarget | null>(null);
   const [investigations, setInvestigations] = useState<CatalogItem[]>([]);
   const [procedures, setProcedures] = useState<CatalogItem[]>([]);
   const [medicines, setMedicines] = useState<MedicineItem[]>([]);
@@ -687,6 +708,59 @@ export function ClinicalPage() {
   const issuePrescription = (id: string) => withBusy(async () => {
     await clinicalRequest(`prescriptions/${id}/issue`, { method: "POST", body: {} });
   }, "Prescription issued.");
+  const removeDiagnosis = (diagnosisId: string) => withBusy(async () => {
+    if (!encounterId) return;
+    setRemovingTarget({ entity: "diagnosis", id: diagnosisId });
+    try {
+      await clinicalRequest(`encounters/${encounterId}/diagnoses/${diagnosisId}`, { method: "DELETE" });
+    } finally {
+      setRemovingTarget((current) =>
+        current?.entity === "diagnosis" && current.id === diagnosisId ? null : current,
+      );
+    }
+  }, "Diagnosis removed.");
+  const openOrderRemovalDialog = (orderId: string) => {
+    setRemovalReason("");
+    setRemovalRequest({
+      id: orderId,
+      entityLabel: "order",
+      endpoint: `orders/${orderId}/cancel`,
+      successMessage: "Order removed.",
+    });
+  };
+  const openPrescriptionRemovalDialog = (prescriptionId: string) => {
+    setRemovalReason("");
+    setRemovalRequest({
+      id: prescriptionId,
+      entityLabel: "prescription",
+      endpoint: `prescriptions/${prescriptionId}/cancel`,
+      successMessage: "Prescription removed.",
+    });
+  };
+  const closeRemovalDialog = () => {
+    setRemovalRequest(null);
+    setRemovalReason("");
+  };
+  const confirmRemovalWithReason = () => {
+    const request = removalRequest;
+    if (!request) return;
+    const reason = removalReason.trim();
+    if (reason.length < 3) {
+      toast.error("Provide at least 3 characters for the removal reason.");
+      return;
+    }
+    void withBusy(async () => {
+      setRemovingTarget({ entity: request.entityLabel, id: request.id });
+      try {
+        await clinicalRequest(request.endpoint, { method: "POST", body: { reason } });
+        closeRemovalDialog();
+      } finally {
+        setRemovingTarget((current) =>
+          current?.entity === request.entityLabel && current.id === request.id ? null : current,
+        );
+      }
+    }, request.successMessage);
+  };
   const signEncounter = () => withBusy(async () => {
     if (!encounterId) return;
     await clinicalRequest(`encounters/${encounterId}/sign`, { method: "POST", body: {} });
@@ -1053,8 +1127,20 @@ export function ClinicalPage() {
                 <div className="flex gap-3"><Select value={diagnosisType} onValueChange={setDiagnosisType}><SelectTrigger className="max-w-48"><SelectValue /></SelectTrigger><SelectContent>{["PRIMARY", "SECONDARY", "DIFFERENTIAL"].map((item) => <SelectItem key={item} value={item}>{item}</SelectItem>)}</SelectContent></Select>
                   <Button disabled={busy || !diagnosisChoice} onClick={() => void addDiagnosis()}>Add diagnosis</Button>
                 </div>
-                <ul className="space-y-1 text-sm">{encounterData.diagnoses.filter((row) => row.status === "ACTIVE").map((row) =>
-                  <li key={row.id}><Badge variant="outline">{row.diagnosisType}</Badge> <Badge variant="secondary">{row.codeSystem}</Badge> {row.icd10Code} · {row.description}</li>)}</ul>
+                <ul className="space-y-2 text-sm">{encounterData.diagnoses.filter((row) => row.status === "ACTIVE").map((row) =>
+                  <li key={row.id} className="flex items-start justify-between gap-2 rounded border p-2">
+                    <span><Badge variant="outline">{row.diagnosisType}</Badge> <Badge variant="secondary">{row.codeSystem}</Badge> {row.icd10Code} · {row.description}</span>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy || (removingTarget?.entity === "diagnosis" && removingTarget.id === row.id)}
+                      className="cursor-pointer"
+                      onClick={() => void removeDiagnosis(row.id)}
+                    >
+                      <Trash2 className="mr-1 size-4" />
+                      {removingTarget?.entity === "diagnosis" && removingTarget.id === row.id ? "Removing..." : "Remove"}
+                    </Button>
+                  </li>)}</ul>
               </CardContent></Card>
 
               <Card><CardHeader><CardTitle>Vitals</CardTitle></CardHeader><CardContent className="space-y-4">
@@ -1103,9 +1189,23 @@ export function ClinicalPage() {
                 <AsyncClinicalPicker value={investigationChoice} onChange={setInvestigationChoice} placeholder={orderType === "PROCEDURE" ? "Search procedures" : "Search investigations"} searchPlaceholder={orderType === "PROCEDURE" ? "Search procedures by G-DRG or name" : "Search investigations by G-DRG or name"} search={findInvestigations} />
                 <Textarea value={orderNotes} onChange={(event) => setOrderNotes(event.target.value)} rows={2} placeholder="Clinical indication / notes" />
                 <Button disabled={busy} onClick={() => void runWithSafety(createOrder).catch((error: unknown) => toast.error(errorMessage(error, "Order could not be placed.")))}>Place order</Button>
-                <ul className="space-y-1 text-sm">{encounterData.orders.map((order) => <li key={order.id}>
-                  {order.orderType}{order.clinicalIndication ? ` · ${order.clinicalIndication}` : ""} · {order.priority} · {order.status}
-                  {order.paymentRequired && !order.paymentClearedAt ? <Badge variant="destructive" className="ml-2">Awaiting payment</Badge> : null}
+                <ul className="space-y-2 text-sm">{encounterData.orders.map((order) => <li key={order.id} className="flex items-start justify-between gap-2 rounded border p-2">
+                  <span>
+                    {order.orderType}{order.clinicalIndication ? ` · ${order.clinicalIndication}` : ""} · {order.priority} · {order.status}
+                    {order.paymentRequired && !order.paymentClearedAt ? <Badge variant="destructive" className="ml-2">Awaiting payment</Badge> : null}
+                  </span>
+                  {order.status === "ORDERED" ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy || (removingTarget?.entity === "order" && removingTarget.id === order.id)}
+                      className="cursor-pointer"
+                      onClick={() => openOrderRemovalDialog(order.id)}
+                    >
+                      <Trash2 className="mr-1 size-4" />
+                      {removingTarget?.entity === "order" && removingTarget.id === order.id ? "Removing..." : "Remove"}
+                    </Button>
+                  ) : null}
                 </li>)}</ul>
               </CardContent></Card>
 
@@ -1129,7 +1229,21 @@ export function ClinicalPage() {
                 <div className="space-y-2">{encounterData.prescriptions.map((record) => <div key={record.id} className="rounded border p-3 text-sm">
                   <div className="flex justify-between gap-2"><strong>{record.status}</strong><span>{record.validUntil ?? "No expiry date"}</span></div>
                   <p>{record.items.length} medication item(s)</p>
-                  {record.status === "DRAFT" ? <Button size="sm" disabled={busy} onClick={() => void issuePrescription(record.id)}>Issue prescription</Button> : null}
+                  <div className="flex gap-2">
+                    {record.status === "DRAFT" ? <Button size="sm" disabled={busy} onClick={() => void issuePrescription(record.id)}>Issue prescription</Button> : null}
+                    {["DRAFT", "ISSUED", "PARTIALLY_DISPENSED"].includes(record.status) ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={busy || (removingTarget?.entity === "prescription" && removingTarget.id === record.id)}
+                        className="cursor-pointer"
+                        onClick={() => openPrescriptionRemovalDialog(record.id)}
+                      >
+                        <Trash2 className="mr-1 size-4" />
+                        {removingTarget?.entity === "prescription" && removingTarget.id === record.id ? "Removing..." : "Remove"}
+                      </Button>
+                    ) : null}
+                  </div>
                 </div>)}</div>
               </CardContent></Card>
 
@@ -1249,6 +1363,42 @@ export function ClinicalPage() {
           </CardContent></Card>
         </div>
       ) : null}
+
+      <Dialog
+        open={removalRequest !== null}
+        onOpenChange={(open) => {
+          if (!open) closeRemovalDialog();
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Remove {removalRequest?.entityLabel ?? "item"}</DialogTitle>
+            <DialogDescription>
+              Enter a removal reason. This action is recorded in the patient audit trail.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            <Label htmlFor="removal-reason">Removal reason</Label>
+            <Textarea
+              id="removal-reason"
+              value={removalReason}
+              onChange={(event) => setRemovalReason(event.target.value)}
+              rows={3}
+              placeholder="Explain why this item is being removed"
+            />
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" className="cursor-pointer" onClick={closeRemovalDialog}>
+              Cancel
+            </Button>
+            <Button type="button" className="cursor-pointer" disabled={busy} onClick={confirmRemovalWithReason}>
+              {removalRequest && removingTarget?.entity === removalRequest.entityLabel && removingTarget.id === removalRequest.id
+                ? "Removing..."
+                : "Confirm removal"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {safetyRequest ? <SafetyOverrideDialog alerts={safetyAlerts} onCancel={() => { setSafetyRequest(null); setSafetyAlerts([]); }}
         onConfirm={(overrides) => {
