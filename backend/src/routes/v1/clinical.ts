@@ -38,6 +38,7 @@ import {
 } from "../../db/schema/index.js";
 import { ApiError, badRequest, conflict, forbidden, notFound, validationError } from "../../lib/errors.js";
 import { calculateEws, evaluateDrugSafety, ewsRulesSchema } from "../../lib/clinicalSafety.js";
+import { databaseErrorInfo } from "../../lib/databaseErrors.js";
 import { findIcd11Code, searchIcd11 } from "../../lib/icd11.js";
 import { assertChartAccess, patientActor } from "../../lib/patientAccess.js";
 import { parsePresent } from "../../lib/patientHttp.js";
@@ -1385,18 +1386,54 @@ router.post("/encounters/:id/diagnoses", requireAnyRole(DOCTORS), async (req, re
         codeSystem === "ICD-11" ? "ICD11_CODE_INVALID" : "ICD10_CODE_INVALID",
       );
     }
-    const [created] = await db.insert(diagnosis).values({
-      encounterId,
-      patientId: record.patientId,
-      icd10Code: resolvedCode.code,
-      codeSystem: payload.codeSystem,
-      description: resolvedCode.description,
-      diagnosisType: payload.diagnosisType,
-      certainty: payload.certainty,
-      isNewCase: payload.isNewCase,
-      onsetDate: payload.onsetDate,
-      notedByStaffId: (await actorStaff(req)).id,
-    }).returning();
+    if (payload.diagnosisType === "PRIMARY") {
+      const [existingPrimary] = await db
+        .select({ id: diagnosis.id })
+        .from(diagnosis)
+        .where(
+          and(
+            eq(diagnosis.encounterId, encounterId),
+            eq(diagnosis.status, "ACTIVE"),
+            eq(diagnosis.diagnosisType, "PRIMARY"),
+          ),
+        )
+        .limit(1);
+      if (existingPrimary) {
+        throw conflict(
+          "An active primary diagnosis already exists for this encounter. Remove it first or add this as Secondary/Differential.",
+          "PRIMARY_DIAGNOSIS_EXISTS",
+        );
+      }
+    }
+    let created: typeof diagnosis.$inferSelect | undefined;
+    try {
+      [created] = await db.insert(diagnosis).values({
+        encounterId,
+        patientId: record.patientId,
+        icd10Code: resolvedCode.code,
+        codeSystem: payload.codeSystem,
+        description: resolvedCode.description,
+        diagnosisType: payload.diagnosisType,
+        certainty: payload.certainty,
+        isNewCase: payload.isNewCase,
+        onsetDate: payload.onsetDate,
+        notedByStaffId: (await actorStaff(req)).id,
+      }).returning();
+    } catch (error) {
+      const dbError = databaseErrorInfo(error);
+      if (
+        dbError?.sqlState === "23505" &&
+        (dbError.constraint === "diagnosis_one_primary_ux"
+          || dbError.message.includes("diagnosis_one_primary_ux")
+          || payload.diagnosisType === "PRIMARY")
+      ) {
+        throw conflict(
+          "An active primary diagnosis already exists for this encounter. Remove it first or add this as Secondary/Differential.",
+          "PRIMARY_DIAGNOSIS_EXISTS",
+        );
+      }
+      throw error;
+    }
     await writeAudit(req, {
       action: "CREATE", entityType: "diagnosis", entityId: created?.id ?? null,
       patientId: record.patientId, orgUnitId: record.orgUnitId,
