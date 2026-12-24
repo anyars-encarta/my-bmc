@@ -39,8 +39,11 @@ type NewLicense = {
   licenceNo: string;
   issuedOn: string;
   expiresOn: string;
+  verifiedAt: string;
   status: StaffLicenseRecord["status"];
 };
+
+const toDateInput = (value?: string | null) => value ? value.slice(0, 10) : "";
 
 export const StaffShow = () => {
   const { id } = useParams();
@@ -59,12 +62,23 @@ export const StaffShow = () => {
   const [jobRoleLabels, setJobRoleLabels] = useState<Record<string, string>>({});
   const [shiftTypeLabels, setShiftTypeLabels] = useState<Record<string, string>>({});
   const [savingLicense, setSavingLicense] = useState(false);
+  const [savingEditedLicenseId, setSavingEditedLicenseId] = useState<string | null>(null);
   const [deactivated, setDeactivated] = useState(false);
+  const [editingLicenseId, setEditingLicenseId] = useState<string | null>(null);
   const [newLicense, setNewLicense] = useState<NewLicense>({
     licensingBody: "MDC",
     licenceNo: "",
     issuedOn: "",
     expiresOn: "",
+    verifiedAt: "",
+    status: "ACTIVE",
+  });
+  const [editingLicense, setEditingLicense] = useState<NewLicense>({
+    licensingBody: "MDC",
+    licenceNo: "",
+    issuedOn: "",
+    expiresOn: "",
+    verifiedAt: "",
     status: "ACTIVE",
   });
 
@@ -176,6 +190,7 @@ export const StaffShow = () => {
           ...newLicense,
           licenceNo: newLicense.licenceNo.trim(),
           issuedOn: newLicense.issuedOn || undefined,
+          verifiedAt: newLicense.verifiedAt || null,
         }),
       });
       const payload = (await response.json()) as { message?: string };
@@ -188,6 +203,7 @@ export const StaffShow = () => {
         licenceNo: "",
         issuedOn: "",
         expiresOn: "",
+        verifiedAt: "",
         status: "ACTIVE",
       });
       await loadLicenses();
@@ -195,6 +211,65 @@ export const StaffShow = () => {
       notify?.({ type: "error", message: error instanceof Error ? error.message : "Failed to save license." });
     } finally {
       setSavingLicense(false);
+    }
+  };
+
+  const startEditingLicense = (license: StaffLicenseRecord) => {
+    setEditingLicenseId(license.id);
+    setEditingLicense({
+      licensingBody: license.licensingBody,
+      licenceNo: license.licenceNo,
+      issuedOn: toDateInput(license.issuedOn),
+      expiresOn: toDateInput(license.expiresOn),
+      verifiedAt: toDateInput(license.verifiedAt),
+      status: license.status,
+    });
+  };
+
+  const cancelEditingLicense = () => {
+    setEditingLicenseId(null);
+    setSavingEditedLicenseId(null);
+    setEditingLicense({
+      licensingBody: "MDC",
+      licenceNo: "",
+      issuedOn: "",
+      expiresOn: "",
+      verifiedAt: "",
+      status: "ACTIVE",
+    });
+  };
+
+  const saveEditedLicense = async (licenseId: string) => {
+    if (!staffId) return;
+    if (!editingLicense.licenceNo.trim() || !editingLicense.expiresOn) {
+      notify?.({ type: "error", message: "License number and expiry date are required." });
+      return;
+    }
+
+    try {
+      setSavingEditedLicenseId(licenseId);
+      const response = await fetch(`${apiBase}/v1/staff/${staffId}/licenses/${licenseId}`, {
+        method: "PATCH",
+        credentials: "include",
+        headers: createAuthHeaders(),
+        body: JSON.stringify({
+          ...editingLicense,
+          licenceNo: editingLicense.licenceNo.trim(),
+          issuedOn: editingLicense.issuedOn || null,
+          verifiedAt: editingLicense.verifiedAt || null,
+        }),
+      });
+      const payload = (await response.json()) as { message?: string };
+      if (!response.ok) {
+        throw new Error(payload.message || "Failed to update license.");
+      }
+      notify?.({ type: "success", message: "License updated." });
+      await loadLicenses();
+      cancelEditingLicense();
+    } catch (error) {
+      notify?.({ type: "error", message: error instanceof Error ? error.message : "Failed to update license." });
+    } finally {
+      setSavingEditedLicenseId((current) => (current === licenseId ? null : current));
     }
   };
 
@@ -278,7 +353,7 @@ export const StaffShow = () => {
           <CardTitle>Professional Licences</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
-          <div className="grid gap-3 md:grid-cols-5">
+          <div className="grid gap-3 md:grid-cols-6">
             <div className="space-y-1.5">
               <Label>Body</Label>
               <Select
@@ -329,6 +404,16 @@ export const StaffShow = () => {
               />
             </div>
             <div className="space-y-1.5">
+              <Label>Verified On</Label>
+              <Input
+                type="date"
+                value={newLicense.verifiedAt}
+                onChange={(event) =>
+                  setNewLicense((current) => ({ ...current, verifiedAt: event.target.value }))
+                }
+              />
+            </div>
+            <div className="space-y-1.5">
               <Label>Status</Label>
               <Select
                 value={newLicense.status}
@@ -364,12 +449,124 @@ export const StaffShow = () => {
             ) : (
               licenses.map((license) => (
                 <div key={license.id} className="rounded-md border border-border px-3 py-2 text-sm">
-                  <div className="font-medium">
-                    {license.licensingBody} — {license.licenceNo}
-                  </div>
-                  <div className="text-muted-foreground">
-                    Expires {license.expiresOn} · Status {license.status}
-                  </div>
+                  {editingLicenseId === license.id ? (
+                    <div className="space-y-3">
+                      <div className="grid gap-3 md:grid-cols-6">
+                        <div className="space-y-1.5">
+                          <Label>Body</Label>
+                          <Select
+                            value={editingLicense.licensingBody}
+                            onValueChange={(value) =>
+                              setEditingLicense((current) => ({ ...current, licensingBody: value as NewLicense["licensingBody"] }))
+                            }
+                          >
+                            <SelectTrigger>
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {licensingBodyOptions.map((option) => (
+                                <SelectItem key={option.value} value={option.value}>
+                                  {option.label}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label>Licence No</Label>
+                          <Input
+                            value={editingLicense.licenceNo}
+                            onChange={(event) =>
+                              setEditingLicense((current) => ({ ...current, licenceNo: event.target.value }))
+                            }
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label>Issued On</Label>
+                          <Input
+                            type="date"
+                            value={editingLicense.issuedOn}
+                            onChange={(event) =>
+                              setEditingLicense((current) => ({ ...current, issuedOn: event.target.value }))
+                            }
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label>Expires On</Label>
+                          <Input
+                            type="date"
+                            value={editingLicense.expiresOn}
+                            onChange={(event) =>
+                              setEditingLicense((current) => ({ ...current, expiresOn: event.target.value }))
+                            }
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label>Verified On</Label>
+                          <Input
+                            type="date"
+                            value={editingLicense.verifiedAt}
+                            onChange={(event) =>
+                              setEditingLicense((current) => ({ ...current, verifiedAt: event.target.value }))
+                            }
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label>Status</Label>
+                          <Select
+                            value={editingLicense.status}
+                            onValueChange={(value) =>
+                              setEditingLicense((current) => ({ ...current, status: value as NewLicense["status"] }))
+                            }
+                          >
+                            <SelectTrigger>
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {["ACTIVE", "EXPIRED", "SUSPENDED", "REVOKED"].map((status) => (
+                                <SelectItem key={status} value={status}>
+                                  {status}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </div>
+                      </div>
+                      <div className="flex gap-2">
+                        <Button
+                          size="sm"
+                          className="cursor-pointer"
+                          onClick={() => void saveEditedLicense(license.id)}
+                          disabled={savingEditedLicenseId === license.id}
+                        >
+                          {savingEditedLicenseId === license.id ? (
+                            <span className="inline-flex items-center gap-2">
+                              <PageLoader inline />
+                              Saving...
+                            </span>
+                          ) : "Save"}
+                        </Button>
+                        <Button size="sm" variant="outline" className="cursor-pointer" onClick={cancelEditingLicense}>
+                          Cancel
+                        </Button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="font-medium">
+                        {license.licensingBody} — {license.licenceNo}
+                      </div>
+                      <div className="text-muted-foreground">
+                        Expires {license.expiresOn} · Status {license.status}
+                        {license.verifiedAt ? ` · Verified ${toDateInput(license.verifiedAt)}` : " · Not verified"}
+                      </div>
+                      <div className="mt-2">
+                        <Button size="sm" variant="outline" className="cursor-pointer" onClick={() => startEditingLicense(license)}>
+                          Edit
+                        </Button>
+                      </div>
+                    </>
+                  )}
                 </div>
               ))
             )}

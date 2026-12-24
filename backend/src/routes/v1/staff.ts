@@ -63,10 +63,19 @@ const licenseCreateSchema = z.object({
   licenceNo: z.string().min(1).max(40),
   issuedOn: z.string().date().optional(),
   expiresOn: z.string().date(),
+  verifiedAt: z.preprocess((value) => {
+    if (value === undefined) return undefined;
+    if (value === null || value === "") return null;
+    return value;
+  }, z.union([z.string().date(), z.null()]).optional()),
   status: z.enum(["ACTIVE", "EXPIRED", "SUSPENDED", "REVOKED"]).default("ACTIVE"),
   attachmentId: z.string().uuid().optional(),
   note: z.string().max(300).optional(),
 });
+const asTimestamp = (value: string | null | undefined) => {
+  if (!value) return null;
+  return new Date(`${value}T00:00:00.000Z`);
+};
 
 const staffCreateSchema = z.preprocess(
   normalizeEmptyStaffInputs,
@@ -1042,7 +1051,12 @@ router.post("/:id/licenses", requireAnyRole(["super_admin", "hospital_admin", "h
       });
     }
 
-    const [created] = await db.insert(staffLicense).values({ ...parsed.data, staffId }).returning();
+    const [created] = await db.insert(staffLicense).values({
+      ...parsed.data,
+      staffId,
+      verifiedAt: asTimestamp(parsed.data.verifiedAt),
+      verifiedBy: parsed.data.verifiedAt ? req.user?.id ?? null : null,
+    }).returning();
     res.status(201).json({ data: created });
   } catch (error) {
     next(error);
@@ -1066,7 +1080,11 @@ router.patch("/:id/licenses/:licenseId", requireAnyRole(["super_admin", "hospita
 
     const updateData = Object.fromEntries(
       Object.entries(parsed.data).filter(([, value]) => value !== undefined),
-    );
+    ) as Record<string, unknown>;
+    if ("verifiedAt" in parsed.data) {
+      updateData.verifiedAt = asTimestamp(parsed.data.verifiedAt);
+      updateData.verifiedBy = parsed.data.verifiedAt ? req.user?.id ?? null : null;
+    }
     const [updated] = await db
       .update(staffLicense)
       .set(updateData)
