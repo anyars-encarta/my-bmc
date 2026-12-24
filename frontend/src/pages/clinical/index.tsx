@@ -335,6 +335,10 @@ export function ClinicalPage() {
   const [safetyAlerts, setSafetyAlerts] = useState<SafetyAlert[]>([]);
   const [safetyRequest, setSafetyRequest] = useState<PendingSafetyRequest | null>(null);
   const [busy, setBusy] = useState(false);
+  const [savingTriage, setSavingTriage] = useState(false);
+  const [savingSoapNote, setSavingSoapNote] = useState(false);
+  const [savingDisposition, setSavingDisposition] = useState(false);
+  const [savingPolicy, setSavingPolicy] = useState(false);
   const [policyForm, setPolicyForm] = useState({ code: "", name: "", version: "1", effectiveFrom: new Date().toISOString().slice(0, 10), rules: "" });
   const [drugSource] = useState("EML");
   const [preparedImport, setPreparedImport] = useState<PreparedImport | null>(null);
@@ -602,41 +606,55 @@ export function ClinicalPage() {
       selectionGeneration === selectionGenerationRef.current) setTab("workbench");
   }, "Encounter opened.");
 
-  const saveTriage = () => withBusy(async () => {
-    if (!visitId) return;
-    const result = await clinicalRequest<{ ews: { score: number; band: string }; taskId: string | null }>(`visits/${visitId}/triage`, {
-      method: "POST",
-      body: {
-        triageCategory: triage.category,
-        chiefComplaint: triage.complaint,
-        isolationRequired: triage.isolationRequired,
-        pregnant: triage.pregnant === "unknown" ? null : triage.pregnant === "yes",
-        mobility: triage.mobility,
-        notes: triage.notes || null,
-        vitals: buildVitals(),
-      },
-    });
-    toast[result.data.ews.band === "HIGH" ? "error" : "success"](
-      `Vitals recorded · EWS ${result.data.ews.score} (${result.data.ews.band})${result.data.taskId ? " · nurse task raised" : ""}`,
-    );
-    setVitals(EMPTY_VITALS);
-    await loadTriage(visitId);
-  });
+  const saveTriage = async () => {
+    setSavingTriage(true);
+    try {
+      await withBusy(async () => {
+        if (!visitId) return;
+        const result = await clinicalRequest<{ ews: { score: number; band: string }; taskId: string | null }>(`visits/${visitId}/triage`, {
+          method: "POST",
+          body: {
+            triageCategory: triage.category,
+            chiefComplaint: triage.complaint,
+            isolationRequired: triage.isolationRequired,
+            pregnant: triage.pregnant === "unknown" ? null : triage.pregnant === "yes",
+            mobility: triage.mobility,
+            notes: triage.notes || null,
+            vitals: buildVitals(),
+          },
+        });
+        toast[result.data.ews.band === "HIGH" ? "error" : "success"](
+          `Vitals recorded · EWS ${result.data.ews.score} (${result.data.ews.band})${result.data.taskId ? " · nurse task raised" : ""}`,
+        );
+        setVitals(EMPTY_VITALS);
+        await loadTriage(visitId);
+      });
+    } finally {
+      setSavingTriage(false);
+    }
+  };
 
-  const createSoapNote = () => withBusy(async () => {
-    if (!encounterId) return;
-    const body = ([
-      ["Subjective", soap.subjective],
-      ["Objective", soap.objective],
-      ["Assessment", soap.assessment],
-      ["Plan", soap.plan],
-    ] as const)
-      .filter(([, value]) => value.trim())
-      .map(([heading, value]) => `${heading}\n${value.trim()}`)
-      .join("\n\n");
-    await clinicalRequest(`encounters/${encounterId}/notes`, { method: "POST", body: { noteType: "SOAP", body } });
-    setSoap({ subjective: "", objective: "", assessment: "", plan: "" });
-  }, "SOAP note saved as a draft.");
+  const createSoapNote = async () => {
+    setSavingSoapNote(true);
+    try {
+      await withBusy(async () => {
+        if (!encounterId) return;
+        const body = ([
+          ["Subjective", soap.subjective],
+          ["Objective", soap.objective],
+          ["Assessment", soap.assessment],
+          ["Plan", soap.plan],
+        ] as const)
+          .filter(([, value]) => value.trim())
+          .map(([heading, value]) => `${heading}\n${value.trim()}`)
+          .join("\n\n");
+        await clinicalRequest(`encounters/${encounterId}/notes`, { method: "POST", body: { noteType: "SOAP", body } });
+        setSoap({ subjective: "", objective: "", assessment: "", plan: "" });
+      }, "SOAP note saved as a draft.");
+    } finally {
+      setSavingSoapNote(false);
+    }
+  };
   const addDiagnosis = () => withBusy(async () => {
     if (!encounterId || !diagnosisChoice) return;
     await clinicalRequest(`encounters/${encounterId}/diagnoses`, {
@@ -780,21 +798,28 @@ export function ClinicalPage() {
     ]);
     return result.data.id;
   };
-  const saveDisposition = () => withBusy(async () => {
-    if (!encounterId) return;
-    let referralId: string | null = null;
-    if (disposition === "REFERRED_OUT") referralId = await createReferral();
-    await clinicalRequest(`encounters/${encounterId}/disposition`, {
-      method: "POST",
-      body: {
-        disposition,
-        followUpDate: disposition === "FOLLOW_UP" ? followUpDate : null,
-        requestedUnitId: disposition === "ADMITTED" ? requestedUnitId || null : null,
-        clinicalSummary: clinicalSummary || null,
-        referralId,
-      },
-    });
-  }, "Disposition saved.");
+  const saveDisposition = async () => {
+    setSavingDisposition(true);
+    try {
+      await withBusy(async () => {
+        if (!encounterId) return;
+        let referralId: string | null = null;
+        if (disposition === "REFERRED_OUT") referralId = await createReferral();
+        await clinicalRequest(`encounters/${encounterId}/disposition`, {
+          method: "POST",
+          body: {
+            disposition,
+            followUpDate: disposition === "FOLLOW_UP" ? followUpDate : null,
+            requestedUnitId: disposition === "ADMITTED" ? requestedUnitId || null : null,
+            clinicalSummary: clinicalSummary || null,
+            referralId,
+          },
+        });
+      }, "Disposition saved.");
+    } finally {
+      setSavingDisposition(false);
+    }
+  };
   const issueCertificate = () => withBusy(async () => {
     if (!encounterId) return;
     const result = await clinicalRequest<{ certificateNo: string; verificationCode: string; certType: string; fromDate: string; toDate: string | null; remarks: string | null }>(
@@ -815,19 +840,26 @@ export function ClinicalPage() {
     await clinicalRequest(`outpatient-tasks/${id}/${action}`, { method: "POST", body: {} });
   }, action === "acknowledge" ? "Nursing task acknowledged." : "Nursing task resolved.");
 
-  const savePolicy = () => withBusy(async () => {
-    let rules: unknown;
+  const savePolicy = async () => {
+    setSavingPolicy(true);
     try {
-      rules = JSON.parse(policyForm.rules) as unknown;
-    } catch {
-      throw new Error("Policy rules must be valid JSON.");
+      await withBusy(async () => {
+        let rules: unknown;
+        try {
+          rules = JSON.parse(policyForm.rules) as unknown;
+        } catch {
+          throw new Error("Policy rules must be valid JSON.");
+        }
+        await clinicalRequest("ews-policies", {
+          method: "POST",
+          body: { ...policyForm, version: Number(policyForm.version), effectiveTo: null, active: true, rules },
+        });
+        setPolicyForm({ ...policyForm, code: "", name: "", rules: "" });
+      }, "EWS policy version added.");
+    } finally {
+      setSavingPolicy(false);
     }
-    await clinicalRequest("ews-policies", {
-      method: "POST",
-      body: { ...policyForm, version: Number(policyForm.version), effectiveTo: null, active: true, rules },
-    });
-    setPolicyForm({ ...policyForm, code: "", name: "", rules: "" });
-  }, "EWS policy version added.");
+  };
   const setPolicyActive = (policy: EwsPolicy) => withBusy(async () => {
     await clinicalRequest(`ews-policies/${policy.id}`, { method: "PATCH", body: { active: !policy.active } });
   }, policy.active ? "EWS policy deactivated." : "EWS policy activated.");
@@ -1027,7 +1059,9 @@ export function ClinicalPage() {
                 </div>
               </div>
               <div className="space-y-2"><Label>Triage notes</Label><Textarea value={triage.notes} onChange={(event) => setTriage({ ...triage, notes: event.target.value })} rows={2} /></div>
-              <Button disabled={busy || !visitId || !triage.complaint.trim()} onClick={() => void saveTriage()}>Save triage & calculate EWS</Button>
+              <Button disabled={busy || !visitId || !triage.complaint.trim()} onClick={() => void saveTriage()}>
+                {savingTriage ? "Saving triage..." : "Save triage & calculate EWS"}
+              </Button>
               {policies.length === 0 ? <p className="text-sm text-destructive">No EWS policy is configured. An administrator must load a clinically approved policy before saving vitals.</p> : null}
             </CardContent>
           </Card>
@@ -1119,13 +1153,15 @@ export function ClinicalPage() {
                 <div className="space-y-2"><Label htmlFor="soap-plan">Plan</Label>
                   <Textarea id="soap-plan" value={soap.plan} onChange={(event) => setSoap({ ...soap, plan: event.target.value })} rows={3} />
                 </div>
-                <Button disabled={busy || !Object.values(soap).some((value) => value.trim())} onClick={() => void createSoapNote()}>Save draft note</Button>
+                <Button disabled={busy || !Object.values(soap).some((value) => value.trim())} onClick={() => void createSoapNote()}>
+                  {savingSoapNote ? "Saving note..." : "Save draft note"}
+                </Button>
               </CardContent></Card>
 
               <Card><CardHeader><CardTitle>Diagnosis · ICD-11</CardTitle></CardHeader><CardContent className="space-y-4">
                 <AsyncClinicalPicker value={diagnosisChoice} onChange={setDiagnosisChoice} placeholder="Search diagnosis" searchPlaceholder="Search code or diagnosis" search={findIcdCodes} />
                 <div className="flex gap-3"><Select value={diagnosisType} onValueChange={setDiagnosisType}><SelectTrigger className="max-w-48"><SelectValue /></SelectTrigger><SelectContent>{["PRIMARY", "SECONDARY", "DIFFERENTIAL"].map((item) => <SelectItem key={item} value={item}>{item}</SelectItem>)}</SelectContent></Select>
-                  <Button disabled={busy || !diagnosisChoice} onClick={() => void addDiagnosis()}>Add diagnosis</Button>
+                  <Button disabled={busy || !diagnosisChoice} className="cursor-pointer" onClick={() => void addDiagnosis()}>Add diagnosis</Button>
                 </div>
                 <ul className="space-y-2 text-sm">{encounterData.diagnoses.filter((row) => row.status === "ACTIVE").map((row) =>
                   <li key={row.id} className="flex items-start justify-between gap-2 rounded border p-2">
@@ -1257,7 +1293,9 @@ export function ClinicalPage() {
                   <Select value={referral.urgency} onValueChange={(urgency) => setReferral({ ...referral, urgency })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{["ROUTINE", "URGENT", "EMERGENCY"].map((item) => <SelectItem key={item} value={item}>{item}</SelectItem>)}</SelectContent></Select>
                   <Textarea value={referral.reason} onChange={(event) => setReferral({ ...referral, reason: event.target.value })} placeholder="Referral reason" />
                 </div> : null}
-                <Button disabled={busy || (disposition === "FOLLOW_UP" && !followUpDate) || (disposition === "ADMITTED" && !requestedUnitId) || (disposition === "REFERRED_OUT" && !referral.reason.trim())} onClick={() => void saveDisposition()}>Save disposition</Button>
+                <Button disabled={busy || (disposition === "FOLLOW_UP" && !followUpDate) || (disposition === "ADMITTED" && !requestedUnitId) || (disposition === "REFERRED_OUT" && !referral.reason.trim())} onClick={() => void saveDisposition()}>
+                  {savingDisposition ? "Saving disposition..." : "Save disposition"}
+                </Button>
               </CardContent></Card>
 
               <Card><CardHeader><CardTitle>Medical certificate</CardTitle></CardHeader><CardContent className="space-y-4">
@@ -1351,7 +1389,9 @@ export function ClinicalPage() {
             <Input value={policyForm.name} onChange={(event) => setPolicyForm({ ...policyForm, name: event.target.value })} placeholder="Policy name" />
             <div className="grid grid-cols-2 gap-3"><div className="space-y-1"><Label>Version</Label><Input type="number" min="1" value={policyForm.version} onChange={(event) => setPolicyForm({ ...policyForm, version: event.target.value })} /></div><div className="space-y-1"><Label>Effective from</Label><Input type="date" value={policyForm.effectiveFrom} onChange={(event) => setPolicyForm({ ...policyForm, effectiveFrom: event.target.value })} /></div></div>
             <Textarea value={policyForm.rules} onChange={(event) => setPolicyForm({ ...policyForm, rules: event.target.value })} rows={10} placeholder={'{"parameters":{},"bands":{"mediumMin":0,"highMin":1}}'} />
-            <Button disabled={busy || !policyForm.code || !policyForm.name || !policyForm.rules} onClick={() => void savePolicy()}>Save approved policy version</Button>
+            <Button disabled={busy || !policyForm.code || !policyForm.name || !policyForm.rules} onClick={() => void savePolicy()}>
+              {savingPolicy ? "Saving policy..." : "Save approved policy version"}
+            </Button>
           </CardContent></Card>
           <Card><CardHeader><CardTitle>Configured versions</CardTitle></CardHeader><CardContent className="space-y-3">
             {policies.map((policy) => <div key={policy.id} className="flex items-center justify-between gap-3 rounded border p-3">
