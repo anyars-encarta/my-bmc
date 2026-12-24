@@ -151,6 +151,30 @@ const triageCategories = ["RED", "ORANGE", "YELLOW", "GREEN", "BLUE"];
 const medicationFrequencies = ["OD", "BD", "TDS", "QID", "Q4H", "Q6H", "Q8H", "Q12H", "NOCTE", "STAT", "PRN", "WEEKLY"];
 const dispositions = ["DISCHARGED_HOME", "ADMITTED", "REFERRED_OUT", "OBSERVATION", "FOLLOW_UP", "LAMA", "DIED", "LEFT_WITHOUT_BEING_SEEN"];
 const nullableNumber = (value: string) => value.trim() ? Number(value) : null;
+const formatDateForInput = (date: Date) => {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+};
+const computePrescriptionExpiry = (durationDays: string) => {
+  const parsed = Number(durationDays);
+  if (!Number.isInteger(parsed) || parsed < 1) return "";
+  const baseDate = new Date();
+  const expiryDate = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate());
+  expiryDate.setDate(expiryDate.getDate() + parsed);
+  return formatDateForInput(expiryDate);
+};
+const createDefaultPrescriptionState = () => ({
+  dose: "",
+  doseUnit: "mg",
+  frequencyCode: "BD",
+  route: "ORAL",
+  durationDays: "5",
+  quantity: "10",
+  validUntil: computePrescriptionExpiry("5"),
+  instructions: "",
+});
 const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (char) => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
 }[char] ?? char));
@@ -325,7 +349,7 @@ export function ClinicalPage() {
   const [investigationChoice, setInvestigationChoice] = useState<SearchOption | null>(null);
   const [orderNotes, setOrderNotes] = useState("");
   const [drugChoice, setDrugChoice] = useState<SearchOption | null>(null);
-  const [rx, setRx] = useState({ dose: "", doseUnit: "mg", frequencyCode: "BD", route: "ORAL", durationDays: "5", quantity: "10", validUntil: "", instructions: "" });
+  const [rx, setRx] = useState(createDefaultPrescriptionState);
   const [disposition, setDisposition] = useState("DISCHARGED_HOME");
   const [followUpDate, setFollowUpDate] = useState("");
   const [requestedUnitId, setRequestedUnitId] = useState("");
@@ -473,7 +497,7 @@ export function ClinicalPage() {
     setInvestigationChoice(null);
     setOrderNotes("");
     setDrugChoice(null);
-    setRx({ dose: "", doseUnit: "mg", frequencyCode: "BD", route: "ORAL", durationDays: "5", quantity: "10", validUntil: "", instructions: "" });
+    setRx(createDefaultPrescriptionState());
     setDisposition("DISCHARGED_HOME");
     setFollowUpDate("");
     setRequestedUnitId("");
@@ -1256,9 +1280,12 @@ export function ClinicalPage() {
                   <div className="space-y-1"><Label>Dose unit</Label><Input value={rx.doseUnit} onChange={(event) => setRx({ ...rx, doseUnit: event.target.value })} /></div>
                   <div className="space-y-1"><Label>Frequency</Label><Select value={rx.frequencyCode} onValueChange={(frequencyCode) => setRx({ ...rx, frequencyCode })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{medicationFrequencies.map((item) => <SelectItem key={item} value={item}>{item}</SelectItem>)}</SelectContent></Select></div>
                   <div className="space-y-1"><Label>Route</Label><Input value={rx.route} onChange={(event) => setRx({ ...rx, route: event.target.value })} placeholder="Enter route" /></div>
-                  <div className="space-y-1"><Label>Duration (days)</Label><Input type="number" min="1" value={rx.durationDays} onChange={(event) => setRx({ ...rx, durationDays: event.target.value })} /></div>
+                  <div className="space-y-1"><Label>Duration (days)</Label><Input type="number" min="1" value={rx.durationDays} onChange={(event) => setRx((current) => {
+                    const durationDays = event.target.value;
+                    return { ...current, durationDays, validUntil: computePrescriptionExpiry(durationDays) };
+                  })} /></div>
                   <div className="space-y-1"><Label>Quantity</Label><Input type="number" min="0.001" step="any" value={rx.quantity} onChange={(event) => setRx({ ...rx, quantity: event.target.value })} /></div>
-                  <div className="space-y-1"><Label>Prescription expiry</Label><Input type="date" value={rx.validUntil} onChange={(event) => setRx({ ...rx, validUntil: event.target.value })} /></div>
+                  <div className="space-y-1"><Label>Prescription expiry</Label><Input type="date" value={rx.validUntil} readOnly /></div>
                 </div>
                 <Input aria-label="Prescription instructions" value={rx.instructions} onChange={(event) => setRx({ ...rx, instructions: event.target.value })} placeholder="Patient instructions / PRN reason" />
                 <Button disabled={busy || !drugChoice || !rx.dose || !rx.doseUnit || !rx.route || !rx.quantity || !rx.validUntil} onClick={() => void runWithSafety(createPrescription).catch((error: unknown) => toast.error(errorMessage(error, "Prescription could not be saved.")))}>Create prescription draft</Button>
