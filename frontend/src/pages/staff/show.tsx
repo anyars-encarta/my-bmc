@@ -473,11 +473,16 @@ export const StaffShow = () => {
                 <div key={license.id} className="rounded-md border border-border px-3 py-2 text-sm">
                   {editingLicenseId === license.id ? (
                     <div className="space-y-3">
+                      {(() => {
+                        const isSavingCurrentEdit = savingEditedLicenseId === license.id;
+                        return (
+                          <>
                       <div className="grid gap-3 md:grid-cols-6">
                         <div className="space-y-1.5">
                           <Label htmlFor={`edit-license-body-${license.id}`}>Body</Label>
                           <Select
                             value={editingLicense.licensingBody}
+                            disabled={isSavingCurrentEdit}
                             onValueChange={(value) =>
                               setEditingLicense((current) => ({ ...current, licensingBody: value as NewLicense["licensingBody"] }))
                             }
@@ -499,6 +504,7 @@ export const StaffShow = () => {
                           <Input
                             id={`edit-license-no-${license.id}`}
                             value={editingLicense.licenceNo}
+                            disabled={isSavingCurrentEdit}
                             onChange={(event) =>
                               setEditingLicense((current) => ({ ...current, licenceNo: event.target.value }))
                             }
@@ -510,6 +516,7 @@ export const StaffShow = () => {
                             id={`edit-license-issued-on-${license.id}`}
                             type="date"
                             value={editingLicense.issuedOn}
+                            disabled={isSavingCurrentEdit}
                             onChange={(event) =>
                               setEditingLicense((current) => ({ ...current, issuedOn: event.target.value }))
                             }
@@ -521,6 +528,7 @@ export const StaffShow = () => {
                             id={`edit-license-expires-on-${license.id}`}
                             type="date"
                             value={editingLicense.expiresOn}
+                            disabled={isSavingCurrentEdit}
                             onChange={(event) =>
                               setEditingLicense((current) => ({ ...current, expiresOn: event.target.value }))
                             }
@@ -532,6 +540,7 @@ export const StaffShow = () => {
                             id={`edit-license-verified-on-${license.id}`}
                             type="date"
                             value={editingLicense.verifiedAt}
+                            disabled={isSavingCurrentEdit}
                             onChange={(event) =>
                               setEditingLicense((current) => ({ ...current, verifiedAt: event.target.value }))
                             }
@@ -541,6 +550,7 @@ export const StaffShow = () => {
                           <Label htmlFor={`edit-license-status-${license.id}`}>Status</Label>
                           <Select
                             value={editingLicense.status}
+                            disabled={isSavingCurrentEdit}
                             onValueChange={(value) =>
                               setEditingLicense((current) => ({ ...current, status: value as NewLicense["status"] }))
                             }
@@ -563,19 +573,22 @@ export const StaffShow = () => {
                           size="sm"
                           className="cursor-pointer"
                           onClick={() => void saveEditedLicense(license.id)}
-                          disabled={savingEditedLicenseId === license.id}
+                          disabled={isSavingCurrentEdit}
                         >
-                          {savingEditedLicenseId === license.id ? (
+                          {isSavingCurrentEdit ? (
                             <span className="inline-flex items-center gap-2">
                               <PageLoader inline />
                               Saving...
                             </span>
                           ) : "Save"}
                         </Button>
-                        <Button size="sm" variant="outline" className="cursor-pointer" onClick={cancelEditingLicense}>
+                        <Button size="sm" variant="outline" className="cursor-pointer" onClick={cancelEditingLicense} disabled={isSavingCurrentEdit}>
                           Cancel
                         </Button>
                       </div>
+                          </>
+                        );
+                      })()}
                     </div>
                   ) : (
                     <>

@@ -370,20 +370,20 @@ function SidebarHeader() {
     <ShadcnSidebarHeader
       className={cn(
         "p-0",
-        "h-16",
+        "min-h-16",
+        "py-2",
         "border-b",
         "border-border",
         "flex-row",
         "items-center",
         "justify-between",
-        "overflow-hidden",
       )}
     >
       <div
         className={cn(
           "flex",
           "flex-row",
-          "h-full",
+          "h-auto",
           "items-center",
           "justify-start",
           "gap-2",
@@ -397,6 +397,7 @@ function SidebarHeader() {
       >
         <div>{appIcon}</div>
         <h2
+          title={appTitle}
           className={cn(
             "text-sm",
             "font-bold",

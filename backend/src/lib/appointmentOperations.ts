@@ -140,7 +140,7 @@ export const generateAppointmentSlots = async (now = new Date(), days = appointm
                     ELSE ${new Date(endsAt)}
                   END`,
                   capacity: sql`CASE
-                    WHEN ${appointmentSlot.templateId} IS NULL AND ${appointmentSlot.rosterEntryId} IS NULL THEN ${appointmentSlot.capacity}
+                    WHEN ${appointmentSlot.templateId} IS NULL AND ${appointmentSlot.rosterEntryId} IS NULL THEN GREATEST(${appointmentSlot.capacity}, ${template.capacityPerSlot})
                     ELSE ${template.capacityPerSlot}
                   END`,
                   status: sql`CASE
@@ -161,6 +161,7 @@ export const generateAppointmentSlots = async (now = new Date(), days = appointm
               eq(appointmentSlot.startsAt, new Date(startsAt)),
               eq(appointmentSlot.status, "OPEN"),
               isNotNull(appointmentSlot.providerStaffId),
+              or(isNotNull(appointmentSlot.templateId), isNotNull(appointmentSlot.rosterEntryId)),
             ))
             .limit(1);
           if (openProviderSlot) continue;
@@ -190,7 +191,7 @@ export const generateAppointmentSlots = async (now = new Date(), days = appointm
               ELSE ${new Date(endsAt)}
             END`,
             capacity: sql`CASE
-              WHEN ${appointmentSlot.templateId} IS NULL AND ${appointmentSlot.rosterEntryId} IS NULL THEN ${appointmentSlot.capacity}
+              WHEN ${appointmentSlot.templateId} IS NULL AND ${appointmentSlot.rosterEntryId} IS NULL THEN GREATEST(${appointmentSlot.capacity}, ${capacity})
               ELSE ${capacity}
             END`,
             status: sql`CASE

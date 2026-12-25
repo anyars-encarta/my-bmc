@@ -459,7 +459,7 @@ const diagnosisCatalogSchema = z.object({
 });
 const icdCatalogSchema = z.object({
   gDrg: z.string().trim().min(1).max(30),
-  icdCode: z.string().trim().min(1).max(30),
+  icdCode: z.string().trim().min(1).max(10),
   description: z.string().trim().min(1).max(500),
   active: z.boolean().default(true),
 });
@@ -1484,12 +1484,17 @@ router.patch("/encounters/:id/diagnoses/:diagnosisId", requireAnyRole(DOCTORS), 
             AND d.id <> (SELECT id FROM target)
           RETURNING d.id
         ),
+        promotion_ready AS (
+          SELECT t.id
+          FROM target t
+          LEFT JOIN demoted d ON true
+        ),
         promoted AS (
           UPDATE diagnosis d
           SET diagnosis_type = 'PRIMARY'
           WHERE d.encounter_id = ${encounterId}::uuid
             AND d.status = 'ACTIVE'
-            AND d.id = (SELECT id FROM target)
+            AND d.id = (SELECT id FROM promotion_ready)
           RETURNING d.id
         )
         SELECT

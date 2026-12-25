@@ -394,7 +394,11 @@ function parseCsv(text: string): Array<Record<string, string>> {
 
 export function ClinicalPage() {
   const { data: identity } = useGetIdentity<IdentityProfile>();
-  const isAdmin = (identity?.roles ?? []).some((role) => role === "super_admin" || role === "hospital_admin");
+  const identityRoles = new Set([...(identity?.roles ?? []), ...(identity?.role ? [identity.role] : [])]);
+  const isAdmin = identityRoles.has("super_admin") || identityRoles.has("hospital_admin");
+  const canDoctorActions = identityRoles.has("super_admin") || identityRoles.has("hospital_admin")
+    || identityRoles.has("doctor") || identityRoles.has("midwife");
+  const canPharmacyWrite = canDoctorActions || identityRoles.has("pharmacist");
   const [tab, setTab] = useState<"triage" | "workbench" | "formulary" | "policies">("triage");
   const [visits, setVisits] = useState<VisitRow[]>([]);
   const [units, setUnits] = useState<Unit[]>([]);
@@ -1349,15 +1353,15 @@ export function ClinicalPage() {
 
               <Card><CardHeader><CardTitle>Diagnosis · ICD-11</CardTitle></CardHeader><CardContent className="space-y-4">
                 <AsyncClinicalPicker value={diagnosisChoice} onChange={setDiagnosisChoice} placeholder="Search diagnosis" searchPlaceholder="Search code or diagnosis" search={findIcdCodes} />
-                <div className="flex gap-3"><Select value={diagnosisType} onValueChange={(value) => setDiagnosisType(value as DiagnosisType)}><SelectTrigger className="max-w-48"><SelectValue /></SelectTrigger><SelectContent>{diagnosisTypeOptions.map((item) => <SelectItem key={item} value={item} disabled={item === "PRIMARY" && hasActivePrimaryDiagnosis}>{item}</SelectItem>)}</SelectContent></Select>
-                  <Button disabled={busy || !diagnosisChoice} className="cursor-pointer" onClick={() => void addDiagnosis()}>
+                <div className="flex gap-3"><Select value={diagnosisType} onValueChange={(value) => setDiagnosisType(value as DiagnosisType)} disabled={!canDoctorActions}><SelectTrigger className="max-w-48"><SelectValue /></SelectTrigger><SelectContent>{diagnosisTypeOptions.map((item) => <SelectItem key={item} value={item} disabled={item === "PRIMARY" && hasActivePrimaryDiagnosis}>{item}</SelectItem>)}</SelectContent></Select>
+                  <Button disabled={busy || !canDoctorActions || !diagnosisChoice} className="cursor-pointer" onClick={() => void addDiagnosis()}>
                     {savingDiagnosis ? <span className="inline-flex items-center gap-2"><PageLoader inline />Saving diagnosis...</span> : "Add diagnosis"}
                   </Button>
                 </div>
                 <ul className="space-y-2 text-sm">{activeDiagnoses.map((row) =>
                   <li key={row.id} className="flex items-start justify-between gap-2 rounded border p-2">
                     <span><Badge variant="outline">{row.diagnosisType}</Badge> <Badge variant="secondary">{row.codeSystem}</Badge> {row.icd10Code} · {row.description}</span>
-                    <div className="flex items-center gap-2">
+                    {canDoctorActions ? <div className="flex items-center gap-2">
                       <Select
                         value={row.diagnosisType}
                         onValueChange={(value) => void updateDiagnosisType(row.id, value as DiagnosisType)}
@@ -1382,7 +1386,7 @@ export function ClinicalPage() {
                           ? <span className="inline-flex items-center gap-2"><PageLoader inline />Removing...</span>
                           : "Remove"}
                       </Button>
-                    </div>
+                    </div> : null}
                   </li>)}</ul>
               </CardContent></Card>
 
@@ -1444,7 +1448,7 @@ export function ClinicalPage() {
                     {order.orderType}{order.clinicalIndication ? ` · ${order.clinicalIndication}` : ""} · {order.priority} · {order.status}
                     {order.paymentRequired && !order.paymentClearedAt ? <Badge variant="destructive" className="ml-2">Awaiting payment</Badge> : null}
                   </span>
-                  {order.status === "ORDERED" ? (
+                  {canDoctorActions && order.status === "ORDERED" ? (
                     <Button
                       size="sm"
                       variant="outline"
@@ -1488,7 +1492,7 @@ export function ClinicalPage() {
                   <p>{record.items.length} medication item(s)</p>
                   <div className="flex gap-2">
                     {record.status === "DRAFT" ? <Button size="sm" disabled={busy} className="cursor-pointer" onClick={() => void issuePrescription(record.id)}>Issue prescription</Button> : null}
-                    {["DRAFT", "ISSUED", "PARTIALLY_DISPENSED"].includes(record.status) ? (
+                    {canPharmacyWrite && ["DRAFT", "ISSUED", "PARTIALLY_DISPENSED"].includes(record.status) ? (
                       <Button
                         size="sm"
                         variant="outline"
