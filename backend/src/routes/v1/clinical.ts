@@ -1461,29 +1461,33 @@ router.patch("/encounters/:id/diagnoses/:diagnosisId", requireAnyRole(DOCTORS), 
     let updated = current;
     if (payload.diagnosisType === "PRIMARY") {
       const switching = await db.execute(sql<{ id: string }>`
-        WITH target AS (
+        WITH locked_encounter AS (
           SELECT id
-          FROM diagnosis
-          WHERE id = ${diagnosisId}::uuid
-            AND encounter_id = ${encounterId}::uuid
-            AND status = 'ACTIVE'
+          FROM encounter
+          WHERE id = ${encounterId}::uuid
+          FOR UPDATE
         ),
-        demoted AS (
-          UPDATE diagnosis
-          SET diagnosis_type = 'SECONDARY'
-          WHERE encounter_id = ${encounterId}::uuid
-            AND status = 'ACTIVE'
-            AND diagnosis_type = 'PRIMARY'
-            AND id <> (SELECT id FROM target)
-          RETURNING id
+        target AS (
+          SELECT d.id
+          FROM diagnosis d
+          JOIN locked_encounter ON true
+          WHERE d.id = ${diagnosisId}::uuid
+            AND d.encounter_id = ${encounterId}::uuid
+            AND d.status = 'ACTIVE'
         ),
-        promoted AS (
-          UPDATE diagnosis
-          SET diagnosis_type = 'PRIMARY'
-          WHERE id = (SELECT id FROM target)
-          RETURNING id
+        switched AS (
+          UPDATE diagnosis d
+          SET diagnosis_type = CASE
+            WHEN d.id = (SELECT id FROM target) THEN 'PRIMARY'
+            WHEN d.diagnosis_type = 'PRIMARY' THEN 'SECONDARY'
+            ELSE d.diagnosis_type
+          END
+          WHERE d.encounter_id = ${encounterId}::uuid
+            AND d.status = 'ACTIVE'
+            AND (d.id = (SELECT id FROM target) OR d.diagnosis_type = 'PRIMARY')
+          RETURNING d.id, d.diagnosis_type
         )
-        SELECT id FROM promoted
+        SELECT id FROM switched WHERE id = (SELECT id FROM target)
       `);
       const promotedId = switching.rows[0]?.id;
       if (typeof promotedId !== "string") throw notFound("Active diagnosis not found.", "DIAGNOSIS_NOT_FOUND");
@@ -1627,6 +1631,7 @@ router.post("/encounters/:id/orders", requireAnyRole(DOCTORS), async (req, res, 
     const [visitRow] = await db.select().from(visit).where(eq(visit.id, record.visitId)).limit(1);
     if (!visitRow) throw notFound("Visit not found.", "VISIT_NOT_FOUND");
     const clinician = await actorStaff(req);
+    await ensureLicence(clinician.id);
     const [created] = await db.insert(clinicalOrder).values({
       orderNo: `ORD-${randomUUID().replace(/-/g, "").slice(0, 12)}`,
       encounterId,
@@ -2065,7 +2070,8 @@ router.post("/encounters/:id/prescriptions", requireAnyRole(DOCTORS), async (req
       const [existingDrug] = await db.select({ id: drug.id }).from(drug).where(and(
         eq(sql<string>`lower(${drug.genericName})`, sourceMedicine.name.toLocaleLowerCase()),
         eq(drug.form, "OTHER"),
-        sql`coalesce(${drug.strengthText}, '') = ''`,
+        eq(drug.active, true),
+        sql`coalesce(${drug.strengthText}, '') = coalesce(${sourceMedicine.strength}, '')`,
       )).limit(1);
       if (existingDrug) {
         medicineDrugMap.set(medicineId, existingDrug.id);
@@ -2074,13 +2080,22 @@ router.post("/encounters/:id/prescriptions", requireAnyRole(DOCTORS), async (req
       const [createdDrug] = await db.insert(drug).values({
         genericName: sourceMedicine.name,
         brandName: sourceMedicine.brand,
+        strengthText: sourceMedicine.strength,
         form: "OTHER",
         active: true,
-      }).returning({ id: drug.id });
-      if (!createdDrug) {
-        throw new Error("Medicine mapping could not be created.");
+      }).onConflictDoNothing().returning({ id: drug.id });
+      if (createdDrug) {
+        medicineDrugMap.set(medicineId, createdDrug.id);
+        continue;
       }
-      medicineDrugMap.set(medicineId, createdDrug.id);
+      const [resolvedDrug] = await db.select({ id: drug.id }).from(drug).where(and(
+        eq(sql<string>`lower(${drug.genericName})`, sourceMedicine.name.toLocaleLowerCase()),
+        eq(drug.form, "OTHER"),
+        eq(drug.active, true),
+        sql`coalesce(${drug.strengthText}, '') = coalesce(${sourceMedicine.strength}, '')`,
+      )).limit(1);
+      if (!resolvedDrug) throw new Error("Medicine mapping could not be created.");
+      medicineDrugMap.set(medicineId, resolvedDrug.id);
     }
     const orderId = randomUUID();
     const prescriptionId = randomUUID();

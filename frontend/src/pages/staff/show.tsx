@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useParams } from "react-router";
 
 import { ShowView, ShowViewHeader } from "@/components/refine-ui/views/show-view";
@@ -81,6 +81,7 @@ export const StaffShow = () => {
     verifiedAt: "",
     status: "ACTIVE",
   });
+  const licenseEditSessionRef = useRef(0);
 
   const initials = `${record?.firstName?.[0] ?? ""}${record?.lastName?.[0] ?? ""}`
     .trim()
@@ -215,6 +216,8 @@ export const StaffShow = () => {
   };
 
   const startEditingLicense = (license: StaffLicenseRecord) => {
+    if (savingEditedLicenseId) return;
+    licenseEditSessionRef.current += 1;
     setEditingLicenseId(license.id);
     setEditingLicense({
       licensingBody: license.licensingBody,
@@ -227,6 +230,7 @@ export const StaffShow = () => {
   };
 
   const cancelEditingLicense = () => {
+    licenseEditSessionRef.current += 1;
     setEditingLicenseId(null);
     setSavingEditedLicenseId(null);
     setEditingLicense({
@@ -246,30 +250,41 @@ export const StaffShow = () => {
       return;
     }
 
+    const editSession = licenseEditSessionRef.current;
     try {
       setSavingEditedLicenseId(licenseId);
+      const current = licenses.find((license) => license.id === licenseId);
+      const updatePayload: Record<string, unknown> = {
+        ...editingLicense,
+        licenceNo: editingLicense.licenceNo.trim(),
+        issuedOn: editingLicense.issuedOn || null,
+      };
+      const nextVerifiedAt = editingLicense.verifiedAt || null;
+      const currentVerifiedAt = current ? toDateInput(current.verifiedAt) : "";
+      if (nextVerifiedAt !== currentVerifiedAt) {
+        updatePayload.verifiedAt = nextVerifiedAt;
+      }
       const response = await fetch(`${apiBase}/v1/staff/${staffId}/licenses/${licenseId}`, {
         method: "PATCH",
         credentials: "include",
         headers: createAuthHeaders(),
-        body: JSON.stringify({
-          ...editingLicense,
-          licenceNo: editingLicense.licenceNo.trim(),
-          issuedOn: editingLicense.issuedOn || null,
-          verifiedAt: editingLicense.verifiedAt || null,
-        }),
+        body: JSON.stringify(updatePayload),
       });
-      const payload = (await response.json()) as { message?: string };
+      const responsePayload = (await response.json()) as { message?: string };
       if (!response.ok) {
-        throw new Error(payload.message || "Failed to update license.");
+        throw new Error(responsePayload.message || "Failed to update license.");
       }
       notify?.({ type: "success", message: "License updated." });
       await loadLicenses();
-      cancelEditingLicense();
+      if (licenseEditSessionRef.current === editSession) {
+        cancelEditingLicense();
+      }
     } catch (error) {
       notify?.({ type: "error", message: error instanceof Error ? error.message : "Failed to update license." });
     } finally {
-      setSavingEditedLicenseId((current) => (current === licenseId ? null : current));
+      if (licenseEditSessionRef.current === editSession) {
+        setSavingEditedLicenseId((current) => (current === licenseId ? null : current));
+      }
     }
   };
 
@@ -355,14 +370,14 @@ export const StaffShow = () => {
         <CardContent className="space-y-4">
           <div className="grid gap-3 md:grid-cols-6">
             <div className="space-y-1.5">
-              <Label>Body</Label>
+              <Label htmlFor="new-license-body">Body</Label>
               <Select
                 value={newLicense.licensingBody}
                 onValueChange={(value) =>
                   setNewLicense((current) => ({ ...current, licensingBody: value as NewLicense["licensingBody"] }))
                 }
               >
-                <SelectTrigger>
+                <SelectTrigger id="new-license-body">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -375,8 +390,9 @@ export const StaffShow = () => {
               </Select>
             </div>
             <div className="space-y-1.5">
-              <Label>Licence No</Label>
+              <Label htmlFor="new-license-no">Licence No</Label>
               <Input
+                id="new-license-no"
                 value={newLicense.licenceNo}
                 onChange={(event) =>
                   setNewLicense((current) => ({ ...current, licenceNo: event.target.value }))
@@ -384,8 +400,9 @@ export const StaffShow = () => {
               />
             </div>
             <div className="space-y-1.5">
-              <Label>Issued On</Label>
+              <Label htmlFor="new-license-issued-on">Issued On</Label>
               <Input
+                id="new-license-issued-on"
                 type="date"
                 value={newLicense.issuedOn}
                 onChange={(event) =>
@@ -394,8 +411,9 @@ export const StaffShow = () => {
               />
             </div>
             <div className="space-y-1.5">
-              <Label>Expires On</Label>
+              <Label htmlFor="new-license-expires-on">Expires On</Label>
               <Input
+                id="new-license-expires-on"
                 type="date"
                 value={newLicense.expiresOn}
                 onChange={(event) =>
@@ -404,8 +422,9 @@ export const StaffShow = () => {
               />
             </div>
             <div className="space-y-1.5">
-              <Label>Verified On</Label>
+              <Label htmlFor="new-license-verified-on">Verified On</Label>
               <Input
+                id="new-license-verified-on"
                 type="date"
                 value={newLicense.verifiedAt}
                 onChange={(event) =>
@@ -414,14 +433,14 @@ export const StaffShow = () => {
               />
             </div>
             <div className="space-y-1.5">
-              <Label>Status</Label>
+              <Label htmlFor="new-license-status">Status</Label>
               <Select
                 value={newLicense.status}
                 onValueChange={(value) =>
                   setNewLicense((current) => ({ ...current, status: value as NewLicense["status"] }))
                 }
               >
-                <SelectTrigger>
+                <SelectTrigger id="new-license-status">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -453,14 +472,14 @@ export const StaffShow = () => {
                     <div className="space-y-3">
                       <div className="grid gap-3 md:grid-cols-6">
                         <div className="space-y-1.5">
-                          <Label>Body</Label>
+                          <Label htmlFor={`edit-license-body-${license.id}`}>Body</Label>
                           <Select
                             value={editingLicense.licensingBody}
                             onValueChange={(value) =>
                               setEditingLicense((current) => ({ ...current, licensingBody: value as NewLicense["licensingBody"] }))
                             }
                           >
-                            <SelectTrigger>
+                            <SelectTrigger id={`edit-license-body-${license.id}`}>
                               <SelectValue />
                             </SelectTrigger>
                             <SelectContent>
@@ -473,8 +492,9 @@ export const StaffShow = () => {
                           </Select>
                         </div>
                         <div className="space-y-1.5">
-                          <Label>Licence No</Label>
+                          <Label htmlFor={`edit-license-no-${license.id}`}>Licence No</Label>
                           <Input
+                            id={`edit-license-no-${license.id}`}
                             value={editingLicense.licenceNo}
                             onChange={(event) =>
                               setEditingLicense((current) => ({ ...current, licenceNo: event.target.value }))
@@ -482,8 +502,9 @@ export const StaffShow = () => {
                           />
                         </div>
                         <div className="space-y-1.5">
-                          <Label>Issued On</Label>
+                          <Label htmlFor={`edit-license-issued-on-${license.id}`}>Issued On</Label>
                           <Input
+                            id={`edit-license-issued-on-${license.id}`}
                             type="date"
                             value={editingLicense.issuedOn}
                             onChange={(event) =>
@@ -492,8 +513,9 @@ export const StaffShow = () => {
                           />
                         </div>
                         <div className="space-y-1.5">
-                          <Label>Expires On</Label>
+                          <Label htmlFor={`edit-license-expires-on-${license.id}`}>Expires On</Label>
                           <Input
+                            id={`edit-license-expires-on-${license.id}`}
                             type="date"
                             value={editingLicense.expiresOn}
                             onChange={(event) =>
@@ -502,8 +524,9 @@ export const StaffShow = () => {
                           />
                         </div>
                         <div className="space-y-1.5">
-                          <Label>Verified On</Label>
+                          <Label htmlFor={`edit-license-verified-on-${license.id}`}>Verified On</Label>
                           <Input
+                            id={`edit-license-verified-on-${license.id}`}
                             type="date"
                             value={editingLicense.verifiedAt}
                             onChange={(event) =>
@@ -512,14 +535,14 @@ export const StaffShow = () => {
                           />
                         </div>
                         <div className="space-y-1.5">
-                          <Label>Status</Label>
+                          <Label htmlFor={`edit-license-status-${license.id}`}>Status</Label>
                           <Select
                             value={editingLicense.status}
                             onValueChange={(value) =>
                               setEditingLicense((current) => ({ ...current, status: value as NewLicense["status"] }))
                             }
                           >
-                            <SelectTrigger>
+                            <SelectTrigger id={`edit-license-status-${license.id}`}>
                               <SelectValue />
                             </SelectTrigger>
                             <SelectContent>

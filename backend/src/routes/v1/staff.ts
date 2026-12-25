@@ -61,7 +61,11 @@ const normalizeEmptyStaffInputs = (value: unknown) => {
 const licenseCreateSchema = z.object({
   licensingBody: z.enum(["MDC", "NMC", "PC", "HPC", "AHPC", "OTHER"]),
   licenceNo: z.string().min(1).max(40),
-  issuedOn: z.string().date().optional(),
+  issuedOn: z.preprocess((value) => {
+    if (value === undefined) return undefined;
+    if (value === null || value === "") return null;
+    return value;
+  }, z.union([z.string().date(), z.null()]).optional()),
   expiresOn: z.string().date(),
   verifiedAt: z.preprocess((value) => {
     if (value === undefined) return undefined;
@@ -1077,23 +1081,32 @@ router.patch("/:id/licenses/:licenseId", requireAnyRole(["super_admin", "hospita
         fieldErrors: parsed.error.flatten().fieldErrors,
       });
     }
+    const [current] = await db.select().from(staffLicense)
+      .where(and(eq(staffLicense.id, licenseId), eq(staffLicense.staffId, staffId)))
+      .limit(1);
+    if (!current) {
+      throw notFound("License not found.", "STAFF_LICENSE_NOT_FOUND");
+    }
 
     const updateData = Object.fromEntries(
       Object.entries(parsed.data).filter(([, value]) => value !== undefined),
     ) as Record<string, unknown>;
     if ("verifiedAt" in parsed.data) {
-      updateData.verifiedAt = asTimestamp(parsed.data.verifiedAt);
-      updateData.verifiedBy = parsed.data.verifiedAt ? req.user?.id ?? null : null;
+      const nextVerifiedAt = asTimestamp(parsed.data.verifiedAt);
+      updateData.verifiedAt = nextVerifiedAt;
+      if (!nextVerifiedAt) {
+        updateData.verifiedBy = null;
+      } else {
+        const sameTimestamp = current.verifiedAt?.getTime() === nextVerifiedAt.getTime();
+        updateData.verifiedBy = sameTimestamp ? current.verifiedBy : req.user?.id ?? null;
+      }
     }
     const [updated] = await db
       .update(staffLicense)
       .set(updateData)
       .where(and(eq(staffLicense.id, licenseId), eq(staffLicense.staffId, staffId)))
       .returning();
-
-    if (!updated) {
-      throw notFound("License not found.", "STAFF_LICENSE_NOT_FOUND");
-    }
+    if (!updated) throw notFound("License not found.", "STAFF_LICENSE_NOT_FOUND");
 
     res.json({ data: updated });
   } catch (error) {

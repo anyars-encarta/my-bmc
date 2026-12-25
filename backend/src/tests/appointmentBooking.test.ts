@@ -8,7 +8,7 @@ import express from "express";
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
 
 describe("Sprint 8 appointment booking and charge import", { skip: !testDatabaseUrl }, () => {
-  const token = randomUUID().replace(/-/g, "").slice(0, 10);
+  const token = randomUUID().replace(/-/g, "").slice(0, 6);
   const registrar = { id: `tst-registrar-${token}`, roles: ["registrar"] };
   const cashier = { id: `tst-cashier-${token}`, roles: ["cashier"] };
   let db: typeof import("../db/index.js").db;

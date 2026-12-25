@@ -96,6 +96,8 @@ function DesktopHeader({
   userLoading: boolean;
   onEditProfile: () => void;
 }) {
+  const { mutate: logout, isPending: isLoggingOut } = useLogout();
+
   return (
     <header
       className={cn(
@@ -114,10 +116,7 @@ function DesktopHeader({
         "z-40",
       )}
     >
-      <div className="flex w-full items-center justify-end gap-2">
-        <ThemeToggle />
-        {/* <UserDropdown user={user} onEditProfile={onEditProfile} /> */}
-
+      <div className="flex w-full items-center justify-between">
         <div className="flex gap-2 pl-2">
           <TopUserInfo
             user={user}
@@ -135,6 +134,22 @@ function DesktopHeader({
             <PencilLine className="h-4 w-4" />
           </Button>
         </div>
+
+        <div className="flex items-center gap-2">
+          <ThemeToggle />
+          {/* <UserDropdown user={user} onEditProfile={onEditProfile} /> */}
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-9"
+            onClick={() => logout()}
+            aria-label="Logout"
+            disabled={isLoggingOut}
+          >
+            <LogOutIcon className="mr-1 h-4 w-4" />
+            {isLoggingOut ? "Logging out..." : "Logout"}
+          </Button>
+        </div>
       </div>
     </header>
   );
@@ -147,6 +162,7 @@ function MobileHeader({
   user?: CurrentUserIdentity | null;
   onEditProfile: () => void;
 }) {
+  const { mutate: logout, isPending: isLoggingOut } = useLogout();
   const { open, isMobile } = useSidebar();
 
   const { title } = useRefineOptions();
@@ -217,7 +233,19 @@ function MobileHeader({
       </div>
 
       <UserDropdown user={user} onEditProfile={onEditProfile} />
-      <ThemeToggle className={cn("h-8", "w-8")} />
+      <div className="flex items-center gap-2">
+        <ThemeToggle className={cn("h-8", "w-8")} />
+        <Button
+          variant="outline"
+          size="icon"
+          className="h-8 w-8"
+          onClick={() => logout()}
+          aria-label="Logout"
+          disabled={isLoggingOut}
+        >
+          <LogOutIcon className="h-4 w-4" />
+        </Button>
+      </div>
     </header>
   );
 }

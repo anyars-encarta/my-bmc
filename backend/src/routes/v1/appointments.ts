@@ -28,6 +28,7 @@ import { isAppRole } from "../../lib/appRoles.js";
 import { requireAnyRole } from "../../lib/platform.js";
 import { assertChartAccess, findActiveBreakGlassPatientIds, patientActor } from "../../lib/patientAccess.js";
 import { resolvePatientUnitScope } from "../../lib/patientHttp.js";
+import { resolvePatientAccessLevel } from "../../lib/patientRules.js";
 
 const router = Router();
 const DAY_MS = 24 * 60 * 60_000;
@@ -838,9 +839,17 @@ router.post("/appointments", requireAnyRole([...APPOINTMENT_WRITE_ROLES]), async
         WITH new_slot AS (
           INSERT INTO appointment_slot (
             org_unit_id, provider_staff_id, starts_at, ends_at, capacity, booked_count, status
-          ) VALUES (
+          ) SELECT
             ${input.orgUnitId}::uuid, ${input.providerStaffId}::uuid,
             ${input.scheduledStart}, ${scheduledEnd}, 1, 1, 'OPEN'
+          WHERE (
+            ${input.providerStaffId}::uuid IS NULL OR NOT EXISTS (
+              SELECT 1
+              FROM appointment a
+              WHERE a.provider_staff_id = ${input.providerStaffId}::uuid
+                AND a.status IN ('BOOKED', 'CONFIRMED', 'CHECKED_IN', 'IN_PROGRESS')
+                AND tstzrange(a.scheduled_start, a.scheduled_end, '[)') && tstzrange(${input.scheduledStart}, ${scheduledEnd}, '[)')
+            )
           )
           RETURNING id, org_unit_id, provider_staff_id, starts_at, ends_at
         )
@@ -1176,6 +1185,7 @@ router.get("/visits", requireAnyRole([...APPOINTMENT_READ_ROLES]), async (req, r
       confidentiality: row.confidentiality,
       registeredUnitId: row.registeredUnitId,
     })));
+    const accessLevel = resolvePatientAccessLevel(req.user?.roles ?? []);
     res.json({ data: rows.map(({ patientId, confidentiality, registeredUnitId, ...row }) => {
       if (masked.has(patientId)) {
         return {
@@ -1186,7 +1196,10 @@ router.get("/visits", requireAnyRole([...APPOINTMENT_READ_ROLES]), async (req, r
           phone: null,
         };
       }
-      return row;
+      return {
+        ...row,
+        phone: accessLevel === "MINIMAL" ? null : row.phone,
+      };
     }) });
   } catch (error) {
     next(error);

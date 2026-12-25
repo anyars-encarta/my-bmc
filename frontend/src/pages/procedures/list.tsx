@@ -49,8 +49,8 @@ export const ProcedureList = () => {
   const columns = useMemo(() => {
     const columnHelper = createColumnHelper<ProcedureRecord>();
     return [
-      columnHelper.accessor("gDrg", { id: "gDrg", header: "G-DRG", enableSorting: true }),
-      columnHelper.accessor("name", { id: "name", header: "Name", enableSorting: true }),
+      columnHelper.accessor("gDrg", { id: "gDrg", header: "G-DRG", enableSorting: false }),
+      columnHelper.accessor("name", { id: "name", header: "Name", enableSorting: false }),
       columnHelper.accessor("covered", {
         id: "covered",
         header: "Covered",

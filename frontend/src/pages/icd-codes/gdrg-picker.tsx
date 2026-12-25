@@ -29,6 +29,7 @@ export function GDrgPicker({
 
   useEffect(() => {
     if (!open || query.length < 2) {
+      setLoading(false);
       setOptions(selected ? [selected] : []);
       return;
     }

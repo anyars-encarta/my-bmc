@@ -3423,7 +3423,31 @@ WITH source(g_drg, icd_code, description, active) AS (
     ('RSUR24', 'GC01.Z', 'Other disorders of bladder', true)
 )
 INSERT INTO "icd_catalog" ("g_drg", "icd_code", "description", "active")
-SELECT source.g_drg, source.icd_code, source.description, source.active FROM source
+SELECT
+  cleaned.g_drg,
+  cleaned.icd_code,
+  cleaned.description,
+  cleaned.active
+FROM (
+  SELECT
+    src.g_drg,
+    CASE
+      WHEN upper(src.icd_code) = 'MC' AND src.description ~ '^[0-9A-Za-z]+\s+'
+        THEN concat('MC', split_part(src.description, ' ', 1))
+      ELSE src.icd_code
+    END AS icd_code,
+    CASE
+      WHEN upper(src.icd_code) = 'MC' AND src.description ~ '^[0-9A-Za-z]+\s+'
+        THEN btrim(regexp_replace(src.description, '^[0-9A-Za-z]+\s+', ''))
+      ELSE src.description
+    END AS description,
+    src.active
+  FROM source src
+  WHERE NOT (
+    (upper(src.icd_code) = 'ICD' AND src.description ILIKE '11 Code Details of Diagnoses/Indications for%')
+    OR (upper(src.icd_code) = 'ENT' AND src.description ILIKE 'OPD procedures%')
+  )
+) AS cleaned
 ON CONFLICT (lower("g_drg"), lower("icd_code")) DO UPDATE SET
   "description" = EXCLUDED."description",
   "active" = EXCLUDED."active";

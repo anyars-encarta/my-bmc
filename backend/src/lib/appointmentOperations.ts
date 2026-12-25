@@ -188,9 +188,8 @@ export const closeInvalidAppointmentSlots = async (now = new Date(), forceCloseS
            OR s.booked_count > s.capacity + COALESCE((
              SELECT t.overbook_limit FROM clinic_session_template t WHERE t.id = s.template_id
            ), 0)
-           OR
-           s.template_id IS NULL
-           OR NOT EXISTS (
+           OR (
+             s.template_id IS NOT NULL AND NOT EXISTS (
              SELECT 1 FROM clinic_session_template t
               WHERE t.id = s.template_id
                 AND t.active = true
@@ -202,6 +201,7 @@ export const closeInvalidAppointmentSlots = async (now = new Date(), forceCloseS
                 AND s.starts_at::time >= t.start_time
                 AND s.ends_at::time <= t.end_time
                 AND extract(epoch FROM (s.ends_at - s.starts_at)) / 60 = t.slot_minutes
+             )
            )
            OR EXISTS (
              SELECT 1 FROM public_holiday h
@@ -213,7 +213,8 @@ export const closeInvalidAppointmentSlots = async (now = new Date(), forceCloseS
                 AND u.is_clinical = true
                 AND u.active = true
            )
-           OR NOT EXISTS (
+           OR (
+             s.roster_entry_id IS NOT NULL AND NOT EXISTS (
              SELECT 1
                FROM roster_entry r
                JOIN staff st ON st.id = r.staff_id
@@ -233,6 +234,7 @@ export const closeInvalidAppointmentSlots = async (now = new Date(), forceCloseS
                      AND lr.start_date <= r.roster_date
                      AND lr.end_date >= r.roster_date
                 )
+             )
            )
          )
        RETURNING s.id

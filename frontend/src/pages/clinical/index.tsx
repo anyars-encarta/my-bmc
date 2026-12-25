@@ -839,8 +839,7 @@ export function ClinicalPage() {
     try {
       if (!encounterId) return;
       if ((orderType === "LAB" || orderType === "PROCEDURE") && !investigationChoice) {
-        toast.error(`Select a ${orderType === "LAB" ? "lab investigation" : "procedure"} from the configured list.`);
-        return;
+        throw new Error(`Select a ${orderType === "LAB" ? "lab investigation" : "procedure"} from the configured list.`);
       }
       await clinicalRequest(`encounters/${encounterId}/orders`, {
         method: "POST",
@@ -863,6 +862,11 @@ export function ClinicalPage() {
     setSavingPrescriptionDraft(true);
     try {
       if (!encounterId || !drugChoice) return;
+      const validUntil = computePrescriptionExpiry(rx.durationDays);
+      if (!validUntil) throw new Error("Provide a valid prescription duration in days.");
+      if (validUntil !== rx.validUntil) {
+        setRx((current) => ({ ...current, validUntil }));
+      }
       await clinicalRequest(`encounters/${encounterId}/prescriptions`, {
         method: "POST",
         body: {
@@ -878,7 +882,7 @@ export function ClinicalPage() {
             isPrn: rx.frequencyCode === "PRN",
             prnReason: rx.frequencyCode === "PRN" ? rx.instructions : null,
           }],
-          validUntil: rx.validUntil,
+          validUntil,
           overrides,
         },
       });
@@ -1424,7 +1428,10 @@ export function ClinicalPage() {
 
               <Card><CardHeader><CardTitle>Orders</CardTitle></CardHeader><CardContent className="space-y-4">
                 <div className="grid gap-3 sm:grid-cols-2">
-                  <div className="space-y-2"><Label>Order type</Label><Select value={orderType} onValueChange={setOrderType}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{["LAB", "IMAGING", "PROCEDURE", "NURSING", "CONSULT_REQUEST", "DIET"].map((item) => <SelectItem key={item} value={item}>{item.replaceAll("_", " ")}</SelectItem>)}</SelectContent></Select></div>
+                  <div className="space-y-2"><Label>Order type</Label><Select value={orderType} onValueChange={(value) => {
+                    setOrderType(value);
+                    setInvestigationChoice(null);
+                  }}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{["LAB", "IMAGING", "PROCEDURE", "NURSING", "CONSULT_REQUEST", "DIET"].map((item) => <SelectItem key={item} value={item}>{item.replaceAll("_", " ")}</SelectItem>)}</SelectContent></Select></div>
                   <div className="space-y-2"><Label>Priority</Label><Select value={orderPriority} onValueChange={setOrderPriority}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{["ROUTINE", "URGENT", "STAT"].map((item) => <SelectItem key={item} value={item}>{item}</SelectItem>)}</SelectContent></Select></div>
                 </div>
                 <AsyncClinicalPicker value={investigationChoice} onChange={setInvestigationChoice} placeholder={orderType === "PROCEDURE" ? "Search procedures" : "Search investigations"} searchPlaceholder={orderType === "PROCEDURE" ? "Search procedures by G-DRG or name" : "Search investigations by G-DRG or name"} search={findInvestigations} />

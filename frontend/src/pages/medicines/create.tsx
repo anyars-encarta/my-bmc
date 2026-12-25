@@ -133,7 +133,7 @@ export const MedicineCreate = () => {
             </FormItem>
           )} />
           <div className="flex gap-2">
-            <Button type="submit" className="cursor-pointer" {...form.saveButtonProps} disabled={isSubmitting}>
+            <Button type="submit" className="cursor-pointer" disabled={isSubmitting}>
               {isSubmitting ? <span className="inline-flex items-center gap-2"><PageLoader inline />Creating...</span> : "Create Medicine"}
             </Button>
             <Button type="button" variant="outline" className="cursor-pointer" onClick={() => navigate(-1)}>Cancel</Button>
