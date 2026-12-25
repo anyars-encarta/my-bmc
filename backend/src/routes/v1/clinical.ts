@@ -440,7 +440,7 @@ const procedureSchema = investigationSchema;
 const medicineSchema = z.object({
   code: z.string().trim().min(1).max(30),
   name: z.string().trim().min(1).max(200),
-  strength: optionalText(120),
+  strength: optionalText(60),
   brand: optionalText(200),
   covered: z.boolean().default(false),
   nhisTariff: tariffValue,
@@ -1460,7 +1460,7 @@ router.patch("/encounters/:id/diagnoses/:diagnosisId", requireAnyRole(DOCTORS), 
 
     let updated = current;
     if (payload.diagnosisType === "PRIMARY") {
-      const switching = await db.execute(sql<{ id: string }>`
+      const switching = await db.execute(sql<{ promoted_id: string; demoted_id: string | null }>`
         WITH locked_encounter AS (
           SELECT id
           FROM encounter
@@ -1475,25 +1475,46 @@ router.patch("/encounters/:id/diagnoses/:diagnosisId", requireAnyRole(DOCTORS), 
             AND d.encounter_id = ${encounterId}::uuid
             AND d.status = 'ACTIVE'
         ),
-        switched AS (
+        demoted AS (
           UPDATE diagnosis d
-          SET diagnosis_type = CASE
-            WHEN d.id = (SELECT id FROM target) THEN 'PRIMARY'
-            WHEN d.diagnosis_type = 'PRIMARY' THEN 'SECONDARY'
-            ELSE d.diagnosis_type
-          END
+          SET diagnosis_type = 'SECONDARY'
           WHERE d.encounter_id = ${encounterId}::uuid
             AND d.status = 'ACTIVE'
-            AND (d.id = (SELECT id FROM target) OR d.diagnosis_type = 'PRIMARY')
-          RETURNING d.id, d.diagnosis_type
+            AND d.diagnosis_type = 'PRIMARY'
+            AND d.id <> (SELECT id FROM target)
+          RETURNING d.id
+        ),
+        promoted AS (
+          UPDATE diagnosis d
+          SET diagnosis_type = 'PRIMARY'
+          WHERE d.encounter_id = ${encounterId}::uuid
+            AND d.status = 'ACTIVE'
+            AND d.id = (SELECT id FROM target)
+          RETURNING d.id
         )
-        SELECT id FROM switched WHERE id = (SELECT id FROM target)
+        SELECT
+          (SELECT id FROM promoted) AS promoted_id,
+          (SELECT id FROM demoted LIMIT 1) AS demoted_id
       `);
-      const promotedId = switching.rows[0]?.id;
+      const promotedId = switching.rows[0]?.promoted_id;
+      const demotedId = typeof switching.rows[0]?.demoted_id === "string"
+        ? switching.rows[0].demoted_id
+        : null;
       if (typeof promotedId !== "string") throw notFound("Active diagnosis not found.", "DIAGNOSIS_NOT_FOUND");
       const [row] = await db.select().from(diagnosis).where(eq(diagnosis.id, promotedId)).limit(1);
       if (!row) throw notFound("Diagnosis not found after update.", "DIAGNOSIS_NOT_FOUND");
       updated = row;
+      if (demotedId) {
+        await writeAudit(req, {
+          action: "UPDATE",
+          entityType: "diagnosis",
+          entityId: demotedId,
+          patientId: record.patientId,
+          orgUnitId: record.orgUnitId,
+          before: { diagnosisType: "PRIMARY" },
+          after: { diagnosisType: "SECONDARY" },
+        });
+      }
     } else {
       const [row] = await db.update(diagnosis).set({ diagnosisType: payload.diagnosisType })
         .where(and(eq(diagnosis.id, diagnosisId), eq(diagnosis.encounterId, encounterId), eq(diagnosis.status, "ACTIVE")))
@@ -2003,69 +2024,25 @@ router.post("/encounters/:id/prescriptions", requireAnyRole(DOCTORS), async (req
     if (medicineRows.length !== new Set(payload.items.map((item) => item.drugId)).size) {
       throw validationError("One or more selected medicines are inactive or unavailable.", "PRESCRIPTION_DRUG_INVALID");
     }
-    const allergies = await db.select({
-      drugId: patientAllergy.drugId,
-      substance: patientAllergy.substance,
-      severity: patientAllergy.severity,
-    }).from(patientAllergy).where(and(
-      eq(patientAllergy.patientId, record.patientId),
-      eq(patientAllergy.status, "ACTIVE"),
-    ));
-    const activeMedicationRows = await db.select({ genericName: drug.genericName })
-      .from(prescriptionItem)
-      .innerJoin(prescription, eq(prescription.id, prescriptionItem.prescriptionId))
-      .innerJoin(drug, eq(drug.id, prescriptionItem.drugId))
-      .where(and(eq(prescription.patientId, record.patientId), inArray(prescription.status, ["ISSUED", "PARTIALLY_DISPENSED"])));
-    const alerts: Array<{ code: string; severity: "STOP" | "WARN"; message: string }> = [];
-    for (const prescribed of payload.items) {
-      const itemMedicine = medicineRows.find((candidate) => candidate.id === prescribed.drugId);
-      if (!itemMedicine) continue;
-      const interactingGenerics = Array.from(new Set([
-        ...activeMedicationRows.map((item) => item.genericName.toLocaleLowerCase()),
-        ...payload.items
-          .filter((other) => other.drugId !== itemMedicine.id)
-          .map((other) => medicineRows.find((candidate) => candidate.id === other.drugId)?.name.toLocaleLowerCase())
-          .filter((name): name is string => Boolean(name)),
-      ]));
-      const interactions = interactingGenerics.length
-        ? await db.select().from(drugInteraction).where(or(
-          and(eq(sql<string>`lower(${drugInteraction.genericA})`, itemMedicine.name.toLocaleLowerCase()),
-            inArray(sql<string>`lower(${drugInteraction.genericB})`, interactingGenerics)),
-          and(eq(sql<string>`lower(${drugInteraction.genericB})`, itemMedicine.name.toLocaleLowerCase()),
-            inArray(sql<string>`lower(${drugInteraction.genericA})`, interactingGenerics)),
-        ))
-        : [];
-      alerts.push(...evaluateDrugSafety({
-        drug: { id: itemMedicine.id, genericName: itemMedicine.name },
-        allergies,
-        activeDrugs: interactingGenerics,
-        interactions,
-      }));
-      if (activeMedicationRows.some((active) => active.genericName.toLocaleLowerCase() === itemMedicine.name.toLocaleLowerCase())) {
-        alerts.push({
-          code: `DUPLICATE_MEDICATION_${itemMedicine.id}`,
-          severity: "STOP",
-          message: `${itemMedicine.name} is already on an active prescription.`,
-        });
-      }
-    }
-    const reasons = recordSafetyOverrides(alerts, payload.overrides);
-    const items = payload.items.map((item) => {
-      const matchingMedicine = medicineRows.find((candidate) => candidate.id === item.drugId);
-      const alert = alerts.find((candidate) => matchingMedicine &&
-        candidate.message.toLocaleLowerCase().includes(matchingMedicine.name.toLocaleLowerCase()));
-      return {
-        ...item,
-        alertOverrideReason: alert ? reasons.get(alert.code) ?? null : null,
-      };
-    });
     const itemMedicineById = new Map(medicineRows.map((row) => [row.id, row]));
-    const medicineIds = Array.from(new Set(items.map((item) => item.drugId)));
+    const medicineIds = Array.from(new Set(payload.items.map((item) => item.drugId)));
     const medicineDrugMap = new Map<string, string>();
     for (const medicineId of medicineIds) {
       const sourceMedicine = itemMedicineById.get(medicineId);
       if (!sourceMedicine) {
         throw validationError("One or more selected medicines are inactive or unavailable.", "PRESCRIPTION_DRUG_INVALID");
+      }
+      const [inactiveDrug] = await db.select({ id: drug.id }).from(drug).where(and(
+        eq(sql<string>`lower(${drug.genericName})`, sourceMedicine.name.toLocaleLowerCase()),
+        eq(drug.form, "OTHER"),
+        eq(drug.active, false),
+        sql`coalesce(${drug.strengthText}, '') = coalesce(${sourceMedicine.strength}, '')`,
+      )).limit(1);
+      if (inactiveDrug) {
+        throw validationError(
+          "Selected medicine is linked to an inactive legacy drug record. Reconcile the legacy drug before prescribing.",
+          "PRESCRIPTION_DRUG_INACTIVE_MAPPING",
+        );
       }
       const [existingDrug] = await db.select({ id: drug.id }).from(drug).where(and(
         eq(sql<string>`lower(${drug.genericName})`, sourceMedicine.name.toLocaleLowerCase()),
@@ -2097,6 +2074,78 @@ router.post("/encounters/:id/prescriptions", requireAnyRole(DOCTORS), async (req
       if (!resolvedDrug) throw new Error("Medicine mapping could not be created.");
       medicineDrugMap.set(medicineId, resolvedDrug.id);
     }
+    const mappedDrugIds = Array.from(new Set(medicineIds
+      .map((medicineId) => medicineDrugMap.get(medicineId))
+      .filter((value): value is string => Boolean(value))));
+    const mappedDrugRows = mappedDrugIds.length
+      ? await db.select({ id: drug.id, genericName: drug.genericName })
+        .from(drug).where(inArray(drug.id, mappedDrugIds))
+      : [];
+    const mappedDrugById = new Map(mappedDrugRows.map((row) => [row.id, row]));
+    const allergies = await db.select({
+      drugId: patientAllergy.drugId,
+      substance: patientAllergy.substance,
+      severity: patientAllergy.severity,
+    }).from(patientAllergy).where(and(
+      eq(patientAllergy.patientId, record.patientId),
+      eq(patientAllergy.status, "ACTIVE"),
+    ));
+    const activeMedicationRows = await db.select({ genericName: drug.genericName })
+      .from(prescriptionItem)
+      .innerJoin(prescription, eq(prescription.id, prescriptionItem.prescriptionId))
+      .innerJoin(drug, eq(drug.id, prescriptionItem.drugId))
+      .where(and(eq(prescription.patientId, record.patientId), inArray(prescription.status, ["ISSUED", "PARTIALLY_DISPENSED"])));
+    const alerts: Array<{ code: string; severity: "STOP" | "WARN"; message: string }> = [];
+    for (const prescribed of payload.items) {
+      const itemMedicine = itemMedicineById.get(prescribed.drugId);
+      if (!itemMedicine) continue;
+      const mappedDrugId = medicineDrugMap.get(itemMedicine.id);
+      if (!mappedDrugId) continue;
+      const currentGenericName = mappedDrugById.get(mappedDrugId)?.genericName ?? itemMedicine.name;
+      const currentGeneric = currentGenericName.toLocaleLowerCase();
+      const interactingGenerics = Array.from(new Set([
+        ...activeMedicationRows.map((item) => item.genericName.toLocaleLowerCase()),
+        ...payload.items
+          .filter((other) => other.drugId !== itemMedicine.id)
+          .map((other) => {
+            const mappedId = medicineDrugMap.get(other.drugId);
+            if (!mappedId) return null;
+            return mappedDrugById.get(mappedId)?.genericName.toLocaleLowerCase() ?? null;
+          })
+          .filter((name): name is string => Boolean(name)),
+      ]));
+      const interactions = interactingGenerics.length
+        ? await db.select().from(drugInteraction).where(or(
+          and(eq(sql<string>`lower(${drugInteraction.genericA})`, currentGeneric),
+            inArray(sql<string>`lower(${drugInteraction.genericB})`, interactingGenerics)),
+          and(eq(sql<string>`lower(${drugInteraction.genericB})`, currentGeneric),
+            inArray(sql<string>`lower(${drugInteraction.genericA})`, interactingGenerics)),
+        ))
+        : [];
+      alerts.push(...evaluateDrugSafety({
+        drug: { id: mappedDrugId, genericName: currentGenericName },
+        allergies,
+        activeDrugs: interactingGenerics,
+        interactions,
+      }));
+      if (activeMedicationRows.some((active) => active.genericName.toLocaleLowerCase() === currentGeneric)) {
+        alerts.push({
+          code: `DUPLICATE_MEDICATION_${itemMedicine.id}`,
+          severity: "STOP",
+          message: `${itemMedicine.name} is already on an active prescription.`,
+        });
+      }
+    }
+    const reasons = recordSafetyOverrides(alerts, payload.overrides);
+    const items = payload.items.map((item) => {
+      const matchingMedicine = medicineRows.find((candidate) => candidate.id === item.drugId);
+      const alert = alerts.find((candidate) => matchingMedicine &&
+        candidate.message.toLocaleLowerCase().includes(matchingMedicine.name.toLocaleLowerCase()));
+      return {
+        ...item,
+        alertOverrideReason: alert ? reasons.get(alert.code) ?? null : null,
+      };
+    });
     const orderId = randomUUID();
     const prescriptionId = randomUUID();
     const orderNo = `ORD-${randomUUID().replace(/-/g, "").slice(0, 12)}`;

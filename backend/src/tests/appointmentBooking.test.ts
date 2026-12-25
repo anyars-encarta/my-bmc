@@ -130,6 +130,9 @@ describe("Sprint 8 appointment booking and charge import", { skip: !testDatabase
     if (slotId) await db.delete(schema.appointmentSlot).where(eq(schema.appointmentSlot.id, slotId));
     if (overlapSlotId) await db.delete(schema.appointmentSlot).where(eq(schema.appointmentSlot.id, overlapSlotId));
     if (directSlotId) await db.delete(schema.appointmentSlot).where(eq(schema.appointmentSlot.id, directSlotId));
+    if (unitId && !directSlotId) {
+      await db.delete(schema.appointmentSlot).where(eq(schema.appointmentSlot.orgUnitId, unitId));
+    }
     if (priceListId) await db.delete(schema.priceListItem).where(eq(schema.priceListItem.priceListId, priceListId));
     if (priceListId) await db.delete(schema.priceList).where(eq(schema.priceList.id, priceListId));
     if (serviceId) await db.delete(schema.serviceItem).where(eq(schema.serviceItem.id, serviceId));

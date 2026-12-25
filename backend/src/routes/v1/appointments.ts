@@ -834,14 +834,29 @@ router.post("/appointments", requireAnyRole([...APPOINTMENT_WRITE_ROLES]), async
       if (input.scheduledStart <= new Date()) {
         throw validationError("Choose a future appointment time.", "APPOINTMENT_TIME_INVALID");
       }
+      const holidayResult = await db.execute(sql<{ holiday_date: string }>`
+        SELECT holiday_date
+        FROM public_holiday
+        WHERE holiday_date = ${input.scheduledStart}::date
+        LIMIT 1
+      `);
+      if (holidayResult.rows[0]) {
+        throw validationError("Appointments cannot be booked on public holidays.", "APPOINTMENT_HOLIDAY_BLOCKED");
+      }
       const scheduledEnd = new Date(input.scheduledStart.getTime() + input.durationMinutes * 60_000);
       const result = await db.execute(sql`
-        WITH new_slot AS (
+        WITH provider_lock AS (
+          SELECT pg_advisory_xact_lock(hashtextextended(${input.providerStaffId}::text, 0))
+          WHERE ${input.providerStaffId}::uuid IS NOT NULL
+        ),
+        new_slot AS (
           INSERT INTO appointment_slot (
             org_unit_id, provider_staff_id, starts_at, ends_at, capacity, booked_count, status
           ) SELECT
             ${input.orgUnitId}::uuid, ${input.providerStaffId}::uuid,
             ${input.scheduledStart}, ${scheduledEnd}, 1, 1, 'OPEN'
+          FROM (SELECT 1) seed
+          LEFT JOIN provider_lock ON true
           WHERE (
             ${input.providerStaffId}::uuid IS NULL OR NOT EXISTS (
               SELECT 1
@@ -850,6 +865,11 @@ router.post("/appointments", requireAnyRole([...APPOINTMENT_WRITE_ROLES]), async
                 AND a.status IN ('BOOKED', 'CONFIRMED', 'CHECKED_IN', 'IN_PROGRESS')
                 AND tstzrange(a.scheduled_start, a.scheduled_end, '[)') && tstzrange(${input.scheduledStart}, ${scheduledEnd}, '[)')
             )
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM public_holiday h
+            WHERE h.holiday_date = ${input.scheduledStart}::date
           )
           RETURNING id, org_unit_id, provider_staff_id, starts_at, ends_at
         )
@@ -887,6 +907,17 @@ router.post("/appointments", requireAnyRole([...APPOINTMENT_WRITE_ROLES]), async
            AND s.booked_count < s.capacity + COALESCE((
              SELECT t.overbook_limit FROM clinic_session_template t WHERE t.id = s.template_id
            ), 0)
+           AND NOT EXISTS (
+             SELECT 1
+             FROM appointment a
+             JOIN appointment_slot ds ON ds.id = a.slot_id
+             WHERE s.provider_staff_id IS NOT NULL
+               AND a.provider_staff_id = s.provider_staff_id
+               AND a.status IN ('BOOKED', 'CONFIRMED', 'CHECKED_IN', 'IN_PROGRESS')
+               AND ds.template_id IS NULL
+               AND ds.roster_entry_id IS NULL
+               AND tstzrange(a.scheduled_start, a.scheduled_end, '[)') && tstzrange(s.starts_at, s.ends_at, '[)')
+           )
          RETURNING s.*
       )
       INSERT INTO appointment (
@@ -1009,6 +1040,18 @@ router.post("/appointments/:id/reschedule", requireAnyRole([...APPOINTMENT_WRITE
            ), 0)
            AND EXISTS (SELECT 1 FROM old_record)
            AND s.id IS DISTINCT FROM (SELECT slot_id FROM old_record)
+           AND NOT EXISTS (
+             SELECT 1
+             FROM appointment a
+             JOIN appointment_slot ds ON ds.id = a.slot_id
+             WHERE s.provider_staff_id IS NOT NULL
+               AND a.provider_staff_id = s.provider_staff_id
+               AND a.status IN ('BOOKED', 'CONFIRMED', 'CHECKED_IN', 'IN_PROGRESS')
+               AND a.id <> (SELECT id FROM old_record)
+               AND ds.template_id IS NULL
+               AND ds.roster_entry_id IS NULL
+               AND tstzrange(a.scheduled_start, a.scheduled_end, '[)') && tstzrange(s.starts_at, s.ends_at, '[)')
+           )
          RETURNING s.*
       ), marked AS (
         UPDATE appointment a
@@ -1198,7 +1241,9 @@ router.get("/visits", requireAnyRole([...APPOINTMENT_READ_ROLES]), async (req, r
       }
       return {
         ...row,
-        phone: accessLevel === "MINIMAL" ? null : row.phone,
+        sex: accessLevel ? row.sex : null,
+        dateOfBirth: accessLevel ? row.dateOfBirth : null,
+        phone: accessLevel === "MINIMAL" || accessLevel === null ? null : row.phone,
       };
     }) });
   } catch (error) {

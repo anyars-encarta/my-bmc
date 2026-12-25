@@ -1,4 +1,4 @@
-import { and, asc, eq, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, isNotNull, isNull, or, sql } from "drizzle-orm";
 
 import { db } from "../db/index.js";
 import {
@@ -104,6 +104,7 @@ export const generateAppointmentSlots = async (now = new Date(), days = appointm
             eq(appointmentSlot.orgUnitId, template.orgUnitId),
             isNull(appointmentSlot.providerStaffId),
             eq(appointmentSlot.startsAt, new Date(startsAt)),
+            or(isNotNull(appointmentSlot.templateId), isNotNull(appointmentSlot.rosterEntryId)),
           )).limit(1);
           if (existingSlot && existingSlot.bookedCount > capacity + template.overbookLimit) {
             await db.update(appointmentSlot).set({
@@ -126,11 +127,27 @@ export const generateAppointmentSlots = async (now = new Date(), days = appointm
               }).onConflictDoUpdate({
                 target: [appointmentSlot.orgUnitId, appointmentSlot.providerStaffId, appointmentSlot.startsAt],
                 set: {
-                  templateId: template.id,
-                  rosterEntryId: window.entry.id,
-                  endsAt: new Date(endsAt),
-                  capacity: template.capacityPerSlot,
-                  status: sql`CASE WHEN ${appointmentSlot.status} = 'BLOCKED' THEN 'BLOCKED' ELSE 'OPEN' END`,
+                  templateId: sql`CASE
+                    WHEN ${appointmentSlot.templateId} IS NULL AND ${appointmentSlot.rosterEntryId} IS NULL THEN ${appointmentSlot.templateId}
+                    ELSE ${template.id}::uuid
+                  END`,
+                  rosterEntryId: sql`CASE
+                    WHEN ${appointmentSlot.templateId} IS NULL AND ${appointmentSlot.rosterEntryId} IS NULL THEN ${appointmentSlot.rosterEntryId}
+                    ELSE ${window.entry.id}::uuid
+                  END`,
+                  endsAt: sql`CASE
+                    WHEN ${appointmentSlot.templateId} IS NULL AND ${appointmentSlot.rosterEntryId} IS NULL THEN ${appointmentSlot.endsAt}
+                    ELSE ${new Date(endsAt)}
+                  END`,
+                  capacity: sql`CASE
+                    WHEN ${appointmentSlot.templateId} IS NULL AND ${appointmentSlot.rosterEntryId} IS NULL THEN ${appointmentSlot.capacity}
+                    ELSE ${template.capacityPerSlot}
+                  END`,
+                  status: sql`CASE
+                    WHEN ${appointmentSlot.templateId} IS NULL AND ${appointmentSlot.rosterEntryId} IS NULL THEN ${appointmentSlot.status}
+                    WHEN ${appointmentSlot.status} = 'BLOCKED' THEN 'BLOCKED'
+                    ELSE 'OPEN'
+                  END`,
                 },
               }).returning({ id: appointmentSlot.id });
               if (replacement) createdOrUpdated += 1;
@@ -160,11 +177,27 @@ export const generateAppointmentSlots = async (now = new Date(), days = appointm
         }).onConflictDoUpdate({
           target: [appointmentSlot.orgUnitId, appointmentSlot.providerStaffId, appointmentSlot.startsAt],
           set: {
-            templateId: template.id,
-            rosterEntryId: selected?.entry.id ?? null,
-            endsAt: new Date(endsAt),
-            capacity,
-            status: sql`CASE WHEN ${appointmentSlot.status} = 'BLOCKED' THEN 'BLOCKED' ELSE 'OPEN' END`,
+            templateId: sql`CASE
+              WHEN ${appointmentSlot.templateId} IS NULL AND ${appointmentSlot.rosterEntryId} IS NULL THEN ${appointmentSlot.templateId}
+              ELSE ${template.id}::uuid
+            END`,
+            rosterEntryId: sql`CASE
+              WHEN ${appointmentSlot.templateId} IS NULL AND ${appointmentSlot.rosterEntryId} IS NULL THEN ${appointmentSlot.rosterEntryId}
+              ELSE ${selected?.entry.id ?? null}::uuid
+            END`,
+            endsAt: sql`CASE
+              WHEN ${appointmentSlot.templateId} IS NULL AND ${appointmentSlot.rosterEntryId} IS NULL THEN ${appointmentSlot.endsAt}
+              ELSE ${new Date(endsAt)}
+            END`,
+            capacity: sql`CASE
+              WHEN ${appointmentSlot.templateId} IS NULL AND ${appointmentSlot.rosterEntryId} IS NULL THEN ${appointmentSlot.capacity}
+              ELSE ${capacity}
+            END`,
+            status: sql`CASE
+              WHEN ${appointmentSlot.templateId} IS NULL AND ${appointmentSlot.rosterEntryId} IS NULL THEN ${appointmentSlot.status}
+              WHEN ${appointmentSlot.status} = 'BLOCKED' THEN 'BLOCKED'
+              ELSE 'OPEN'
+            END`,
           },
         }).returning({ id: appointmentSlot.id });
         if (slot) createdOrUpdated += 1;

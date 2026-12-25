@@ -1101,12 +1101,23 @@ router.patch("/:id/licenses/:licenseId", requireAnyRole(["super_admin", "hospita
         updateData.verifiedBy = sameTimestamp ? current.verifiedBy : req.user?.id ?? null;
       }
     }
+    const verificationStability = "verifiedAt" in parsed.data
+      ? and(
+        current.verifiedAt ? eq(staffLicense.verifiedAt, current.verifiedAt) : isNull(staffLicense.verifiedAt),
+        current.verifiedBy ? eq(staffLicense.verifiedBy, current.verifiedBy) : isNull(staffLicense.verifiedBy),
+      )
+      : undefined;
     const [updated] = await db
       .update(staffLicense)
       .set(updateData)
-      .where(and(eq(staffLicense.id, licenseId), eq(staffLicense.staffId, staffId)))
+      .where(and(eq(staffLicense.id, licenseId), eq(staffLicense.staffId, staffId), verificationStability))
       .returning();
-    if (!updated) throw notFound("License not found.", "STAFF_LICENSE_NOT_FOUND");
+    if (!updated) {
+      if ("verifiedAt" in parsed.data) {
+        throw conflict("License verification changed; refresh and try again.", "STAFF_LICENSE_VERIFICATION_CHANGED");
+      }
+      throw notFound("License not found.", "STAFF_LICENSE_NOT_FOUND");
+    }
 
     res.json({ data: updated });
   } catch (error) {

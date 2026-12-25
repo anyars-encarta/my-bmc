@@ -35,6 +35,7 @@ export function GDrgPicker({
     }
     let active = true;
     setLoading(true);
+    setOptions(selected ? [selected] : []);
     clinicalRequest<DiagnosisCatalogSearchRow[]>(withQuery("diagnosis-catalog", { q: query, limit: 30, active: "all" }))
       .then(({ data }) => {
         if (!active) return;

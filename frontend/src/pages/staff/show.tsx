@@ -82,6 +82,7 @@ export const StaffShow = () => {
     status: "ACTIVE",
   });
   const licenseEditSessionRef = useRef(0);
+  const [editingInitialVerifiedAt, setEditingInitialVerifiedAt] = useState("");
 
   const initials = `${record?.firstName?.[0] ?? ""}${record?.lastName?.[0] ?? ""}`
     .trim()
@@ -219,6 +220,7 @@ export const StaffShow = () => {
     if (savingEditedLicenseId) return;
     licenseEditSessionRef.current += 1;
     setEditingLicenseId(license.id);
+    setEditingInitialVerifiedAt(toDateInput(license.verifiedAt));
     setEditingLicense({
       licensingBody: license.licensingBody,
       licenceNo: license.licenceNo,
@@ -233,6 +235,7 @@ export const StaffShow = () => {
     licenseEditSessionRef.current += 1;
     setEditingLicenseId(null);
     setSavingEditedLicenseId(null);
+    setEditingInitialVerifiedAt("");
     setEditingLicense({
       licensingBody: "MDC",
       licenceNo: "",
@@ -253,15 +256,15 @@ export const StaffShow = () => {
     const editSession = licenseEditSessionRef.current;
     try {
       setSavingEditedLicenseId(licenseId);
-      const current = licenses.find((license) => license.id === licenseId);
+      const editingPayload: Record<string, unknown> = { ...editingLicense };
+      delete editingPayload.verifiedAt;
       const updatePayload: Record<string, unknown> = {
-        ...editingLicense,
+        ...editingPayload,
         licenceNo: editingLicense.licenceNo.trim(),
         issuedOn: editingLicense.issuedOn || null,
       };
       const nextVerifiedAt = editingLicense.verifiedAt || null;
-      const currentVerifiedAt = current ? toDateInput(current.verifiedAt) : "";
-      if (nextVerifiedAt !== currentVerifiedAt) {
+      if (nextVerifiedAt !== editingInitialVerifiedAt) {
         updatePayload.verifiedAt = nextVerifiedAt;
       }
       const response = await fetch(`${apiBase}/v1/staff/${staffId}/licenses/${licenseId}`, {

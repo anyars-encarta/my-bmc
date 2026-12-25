@@ -22,6 +22,7 @@ import {
   useSidebar as useShadcnSidebar,
 } from "@/components/ui/sidebar";
 import { cn } from "@/lib/utils";
+import { APP_NAME } from "@/constants/app";
 import {
   useActiveAuthProvider,
   useGetIdentity,
@@ -352,7 +353,7 @@ function SidebarHeader() {
     return <PageLoader />;
   }
 
-  const appTitle = record?.facilityName;
+  const appTitle = record?.facilityName?.trim() || APP_NAME;
   const appIcon = record?.logoUrl ? (
     <img
       src={record.logoUrl}

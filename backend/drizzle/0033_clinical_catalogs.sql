@@ -40,7 +40,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS "medicine_code_uq" ON "medicine" (lower("code"
 --> statement-breakpoint
 INSERT INTO "medicine" ("id", "code", "name", "brand", "covered", "active")
 SELECT d.id,
-       'LEGACY-' || replace(d.id::text, '-', ''),
+       'LEG-' || replace(replace(trim(trailing '=' FROM encode(uuid_send(d.id), 'base64')), '/', '_'), '+', '-'),
        d.generic_name,
        d.brand_name,
        d.nhis_listed,

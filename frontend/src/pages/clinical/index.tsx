@@ -1464,7 +1464,7 @@ export function ClinicalPage() {
               <Card><CardHeader><CardTitle>Prescription</CardTitle></CardHeader><CardContent className="space-y-4">
                 <AsyncClinicalPicker value={drugChoice} onChange={(choice) => {
                   setDrugChoice(choice);
-                  setRx((current) => ({ ...current, route: choice?.route ?? "" }));
+                  setRx((current) => ({ ...current, route: choice?.route ?? current.route }));
                 }} placeholder="Search medicines" searchPlaceholder="Search medicine code, name or brand" search={findDrugs} />
                 <p className="text-sm text-muted-foreground">Prescription selections are loaded from the configured medicines list.</p>
                 <div className="grid gap-3 sm:grid-cols-2">
@@ -1542,7 +1542,7 @@ export function ClinicalPage() {
       {tab === "formulary" ? (
         <div className="grid gap-6 xl:grid-cols-2">
           <Card><CardHeader><CardTitle>Manage medicines list</CardTitle></CardHeader><CardContent className="space-y-4">
-            <div className="grid gap-3 sm:grid-cols-2">
+            <fieldset disabled={!isAdmin} className="grid gap-3 sm:grid-cols-2">
               <Input value={medicineForm.code} onChange={(event) => setMedicineForm({ ...medicineForm, code: event.target.value })} placeholder="Code" />
               <Input value={medicineForm.name} onChange={(event) => setMedicineForm({ ...medicineForm, name: event.target.value })} placeholder="Name" />
               <Input value={medicineForm.strength} onChange={(event) => setMedicineForm({ ...medicineForm, strength: event.target.value })} placeholder="Strength" />
@@ -1551,36 +1551,36 @@ export function ClinicalPage() {
               <Input type="number" min="0" step="any" value={medicineForm.nhisTariff} onChange={(event) => setMedicineForm({ ...medicineForm, nhisTariff: event.target.value })} placeholder="NHIS tariff" />
               <Input type="number" min="0" step="any" value={medicineForm.topup} onChange={(event) => setMedicineForm({ ...medicineForm, topup: event.target.value })} placeholder="Top-up" />
               <Input type="number" min="0" step="any" value={medicineForm.selfTariff} onChange={(event) => setMedicineForm({ ...medicineForm, selfTariff: event.target.value })} placeholder="Self tariff" />
-            </div>
-            <Button disabled={busy || !medicineForm.code.trim() || !medicineForm.name.trim()} className="cursor-pointer" onClick={() => void saveMedicine()}>Add medicine</Button>
+            </fieldset>
+            <Button disabled={busy || !isAdmin || !medicineForm.code.trim() || !medicineForm.name.trim()} className="cursor-pointer" onClick={() => void saveMedicine()}>Add medicine</Button>
             <div className="space-y-2 text-sm">
               {medicines.map((row) => <div key={row.id} className="rounded border p-2">{row.code} · {row.name}{row.strength ? ` · ${row.strength}` : ""}{row.brand ? ` · ${row.brand}` : ""}</div>)}
             </div>
           </CardContent></Card>
           <Card><CardHeader><CardTitle>Manage investigations list</CardTitle></CardHeader><CardContent className="space-y-4">
-            <div className="grid gap-3 sm:grid-cols-2">
+            <fieldset disabled={!isAdmin} className="grid gap-3 sm:grid-cols-2">
               <Input value={investigationForm.gDrg} onChange={(event) => setInvestigationForm({ ...investigationForm, gDrg: event.target.value })} placeholder="G-DRG" />
               <Input value={investigationForm.name} onChange={(event) => setInvestigationForm({ ...investigationForm, name: event.target.value })} placeholder="Name" />
               <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={investigationForm.covered} onChange={(event) => setInvestigationForm({ ...investigationForm, covered: event.target.checked })} />Covered</label>
               <Input type="number" min="0" step="any" value={investigationForm.nhisTariff} onChange={(event) => setInvestigationForm({ ...investigationForm, nhisTariff: event.target.value })} placeholder="NHIS tariff" />
               <Input type="number" min="0" step="any" value={investigationForm.topup} onChange={(event) => setInvestigationForm({ ...investigationForm, topup: event.target.value })} placeholder="Top-up" />
               <Input type="number" min="0" step="any" value={investigationForm.selfTariff} onChange={(event) => setInvestigationForm({ ...investigationForm, selfTariff: event.target.value })} placeholder="Self tariff" />
-            </div>
-            <Button disabled={busy || !investigationForm.gDrg.trim() || !investigationForm.name.trim()} className="cursor-pointer" onClick={() => void saveInvestigation()}>Add investigation</Button>
+            </fieldset>
+            <Button disabled={busy || !isAdmin || !investigationForm.gDrg.trim() || !investigationForm.name.trim()} className="cursor-pointer" onClick={() => void saveInvestigation()}>Add investigation</Button>
             <div className="space-y-2 text-sm">
               {investigations.map((row) => <div key={row.id} className="rounded border p-2">{row.gDrg} · {row.name}</div>)}
             </div>
           </CardContent></Card>
           <Card><CardHeader><CardTitle>Manage procedures list</CardTitle></CardHeader><CardContent className="space-y-4">
-            <div className="grid gap-3 sm:grid-cols-2">
+            <fieldset disabled={!isAdmin} className="grid gap-3 sm:grid-cols-2">
               <Input value={procedureForm.gDrg} onChange={(event) => setProcedureForm({ ...procedureForm, gDrg: event.target.value })} placeholder="G-DRG" />
               <Input value={procedureForm.name} onChange={(event) => setProcedureForm({ ...procedureForm, name: event.target.value })} placeholder="Name" />
               <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={procedureForm.covered} onChange={(event) => setProcedureForm({ ...procedureForm, covered: event.target.checked })} />Covered</label>
               <Input type="number" min="0" step="any" value={procedureForm.nhisTariff} onChange={(event) => setProcedureForm({ ...procedureForm, nhisTariff: event.target.value })} placeholder="NHIS tariff" />
               <Input type="number" min="0" step="any" value={procedureForm.topup} onChange={(event) => setProcedureForm({ ...procedureForm, topup: event.target.value })} placeholder="Top-up" />
               <Input type="number" min="0" step="any" value={procedureForm.selfTariff} onChange={(event) => setProcedureForm({ ...procedureForm, selfTariff: event.target.value })} placeholder="Self tariff" />
-            </div>
-            <Button disabled={busy || !procedureForm.gDrg.trim() || !procedureForm.name.trim()} className="cursor-pointer" onClick={() => void saveProcedure()}>Add procedure</Button>
+            </fieldset>
+            <Button disabled={busy || !isAdmin || !procedureForm.gDrg.trim() || !procedureForm.name.trim()} className="cursor-pointer" onClick={() => void saveProcedure()}>Add procedure</Button>
             <div className="space-y-2 text-sm">
               {procedures.map((row) => <div key={row.id} className="rounded border p-2">{row.gDrg} · {row.name}</div>)}
             </div>
