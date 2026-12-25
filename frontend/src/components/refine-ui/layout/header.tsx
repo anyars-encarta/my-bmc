@@ -26,17 +26,18 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { APP_NAME } from "@/constants/app";
+import type { SetupRecord } from "@/types/domain";
 import { cn } from "@/lib/utils";
 import {
   useActiveAuthProvider,
   useGetIdentity,
+  useList,
   useLogout,
   useNotification,
   useOne,
-  useRefineOptions,
   useUpdate,
 } from "@refinedev/core";
-import { BadgeDollarSign, LogOutIcon, PencilLine } from "lucide-react";
+import { Building2, LogOutIcon, PencilLine } from "lucide-react";
 import type { UploadWidgetValue, User } from "@/types";
 
 type CurrentUserIdentity = {
@@ -164,11 +165,22 @@ function MobileHeader({
 }) {
   const { mutate: logout, isPending: isLoggingOut } = useLogout();
   const { open, isMobile } = useSidebar();
-
-  const { title } = useRefineOptions();
-  const appTitle = title?.text ?? APP_NAME;
-  const appIcon = title?.icon ?? (
-    <BadgeDollarSign className="h-4 w-4 text-cyan-500" />
+  const { result } = useList<SetupRecord>({
+    resource: "setup",
+    pagination: { pageSize: 1 },
+  });
+  const setup = result?.data?.[0];
+  const appTitle = setup?.facilityName?.trim() || APP_NAME;
+  const appIcon = setup?.logoUrl ? (
+    <img
+      src={setup.logoUrl}
+      alt={appTitle}
+      className="h-7 w-7 rounded-md object-contain border border-border bg-white p-1"
+    />
+  ) : (
+    <div className="flex h-7 w-7 items-center justify-center rounded-md border border-dashed border-border bg-muted">
+      <Building2 className="h-5 w-5 text-muted-foreground" />
+    </div>
   );
 
   return (

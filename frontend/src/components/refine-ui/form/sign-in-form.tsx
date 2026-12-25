@@ -82,7 +82,7 @@ export const SignInForm = () => {
       </div>
       <div className="auth-grid">
         <div className="sign-in-panel">
-          <div className="sign-in-mobile-hero sign-in-card-enter lg:hidden">
+          <div className="hidden">
             <div className="sign-in-mobile-copy">
               <span className="sign-in-brand-kicker">
                 Encarta Hospital Management Suite

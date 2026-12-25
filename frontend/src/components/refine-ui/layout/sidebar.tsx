@@ -30,7 +30,6 @@ import {
   useMenu,
   type TreeMenuItem,
 } from "@refinedev/core";
-import { APP_NAME } from "@/constants/app";
 import {
   Building2,
   ChevronRight,
@@ -295,6 +294,7 @@ function SidebarItemCollapsible({ item, selectedKey }: MenuItemProps) {
 function SidebarItemDropdown({ item, selectedKey }: MenuItemProps) {
   const { children } = item;
   const Link = useLink();
+  const { isMobile, setOpenMobile } = useShadcnSidebar();
 
   return (
     <DropdownMenu>
@@ -310,6 +310,9 @@ function SidebarItemDropdown({ item, selectedKey }: MenuItemProps) {
             <DropdownMenuItem key={childKey || child.name} asChild>
               <Link
                 to={child.route || ""}
+                onClick={() => {
+                  if (isMobile) setOpenMobile(false);
+                }}
                 className={cn("flex w-full items-center gap-2", {
                   "bg-accent text-accent-foreground": isSelected,
                 })}
@@ -336,7 +339,6 @@ function SidebarItemLink({ item, selectedKey }: MenuItemProps) {
 
 function SidebarHeader() {
   const { open, isMobile } = useShadcnSidebar();
-  const appTitle = APP_NAME;
 
   const { result, query } = useList<SetupRecord>({
     resource: "setup",
@@ -350,6 +352,7 @@ function SidebarHeader() {
     return <PageLoader />;
   }
 
+  const appTitle = record?.facilityName;
   const appIcon = record?.logoUrl ? (
     <img
       src={record.logoUrl}
@@ -377,7 +380,6 @@ function SidebarHeader() {
     >
       <div
         className={cn(
-          "whitespace-nowrap",
           "flex",
           "flex-row",
           "h-full",
@@ -397,6 +399,10 @@ function SidebarHeader() {
           className={cn(
             "text-sm",
             "font-bold",
+            "max-w-[13rem]",
+            "whitespace-normal",
+            "break-words",
+            "leading-tight",
             "transition-opacity",
             "duration-200",
             {
@@ -461,6 +467,14 @@ function SidebarButton({
   ...props
 }: SidebarButtonProps) {
   const Link = useLink();
+  const { isMobile, setOpenMobile } = useShadcnSidebar();
+
+  const handleClick = () => {
+    onClick?.();
+    if (isMobile && item.route) {
+      setOpenMobile(false);
+    }
+  };
 
   const buttonContent = (
     <>
@@ -500,7 +514,7 @@ function SidebarButton({
         },
         className,
       )}
-      onClick={onClick}
+      onClick={handleClick}
       {...props}
     >
       {asLink && item.route ? (
