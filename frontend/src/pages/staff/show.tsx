@@ -278,7 +278,11 @@ export const StaffShow = () => {
         throw new Error(responsePayload.message || "Failed to update license.");
       }
       notify?.({ type: "success", message: "License updated." });
-      await loadLicenses();
+      try {
+        await loadLicenses();
+      } catch {
+        notify?.({ type: "error", message: "License updated, but the latest license list could not be refreshed." });
+      }
       if (licenseEditSessionRef.current === editSession) {
         cancelEditingLicense();
       }

@@ -846,17 +846,24 @@ router.post("/appointments", requireAnyRole([...APPOINTMENT_WRITE_ROLES]), async
       const scheduledEnd = new Date(input.scheduledStart.getTime() + input.durationMinutes * 60_000);
       const result = await db.execute(sql`
         WITH provider_gate AS (
-          UPDATE staff s
-             SET updated_at = s.updated_at
-           WHERE s.id = ${input.providerStaffId}::uuid
-             AND NOT EXISTS (
-               SELECT 1
-               FROM appointment a
-               WHERE a.provider_staff_id = ${input.providerStaffId}::uuid
-                 AND a.status IN ('BOOKED', 'CONFIRMED', 'CHECKED_IN', 'IN_PROGRESS')
-                 AND tstzrange(a.scheduled_start, a.scheduled_end, '[)') && tstzrange(${input.scheduledStart}, ${scheduledEnd}, '[)')
-             )
-          RETURNING s.id
+          SELECT 'NO_PROVIDER'::text AS key
+          WHERE ${input.providerStaffId}::uuid IS NULL
+          UNION ALL
+          SELECT locked.provider_key
+          FROM (
+            UPDATE staff s
+               SET updated_at = s.updated_at
+             WHERE ${input.providerStaffId}::uuid IS NOT NULL
+               AND s.id = ${input.providerStaffId}::uuid
+               AND NOT EXISTS (
+                 SELECT 1
+                 FROM appointment a
+                 WHERE a.provider_staff_id = ${input.providerStaffId}::uuid
+                   AND a.status IN ('BOOKED', 'CONFIRMED', 'CHECKED_IN', 'IN_PROGRESS')
+                   AND tstzrange(a.scheduled_start, a.scheduled_end, '[)') && tstzrange(${input.scheduledStart}, ${scheduledEnd}, '[)')
+               )
+            RETURNING s.id::text AS provider_key
+          ) locked
         ),
         reusable_slot AS (
           UPDATE appointment_slot s
@@ -865,13 +872,14 @@ router.post("/appointments", requireAnyRole([...APPOINTMENT_WRITE_ROLES]), async
              SELECT slot.id
              FROM appointment_slot slot
              WHERE slot.org_unit_id = ${input.orgUnitId}::uuid
-               AND slot.provider_staff_id = ${input.providerStaffId}::uuid
+               AND slot.provider_staff_id IS NOT DISTINCT FROM ${input.providerStaffId}::uuid
                AND slot.starts_at = ${input.scheduledStart}
                AND slot.ends_at = ${scheduledEnd}
                AND slot.status = 'OPEN'
                AND slot.booked_count = 0
                AND slot.template_id IS NULL
                AND slot.roster_entry_id IS NULL
+               AND EXISTS (SELECT 1 FROM provider_gate)
              LIMIT 1
              FOR UPDATE
            )

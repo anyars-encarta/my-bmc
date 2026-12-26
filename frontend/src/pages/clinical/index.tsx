@@ -231,8 +231,8 @@ const printMedicalCertificateDocument = (payload: {
   issuedAt?: string | null;
   facility: SetupRecord | null;
   issuer: { fullName: string; email: string | null; role: string | null; rank: string | null; phone: string | null };
-}) => {
-  const child = window.open("", "_blank");
+}, printWindow?: Window | null) => {
+  const child = printWindow ?? window.open("", "_blank");
   if (!child) {
     toast.error("Allow pop-ups to print this medical certificate.");
     return;
@@ -288,11 +288,13 @@ function AsyncClinicalPicker({
   const query = useDebouncedValue(term.trim(), 250);
   useEffect(() => {
     if (!open || query.length < 2) {
+      setLoading(false);
       setOptions([]);
       return;
     }
     let active = true;
     setLoading(true);
+    setOptions([]);
     search(query).then((rows) => { if (active) setOptions(rows); }).catch((error: unknown) => {
       if (active) toast.error(errorMessage(error, "Search failed."));
     }).finally(() => { if (active) setLoading(false); });
@@ -399,6 +401,10 @@ export function ClinicalPage() {
   const canDoctorActions = identityRoles.has("super_admin") || identityRoles.has("hospital_admin")
     || identityRoles.has("doctor") || identityRoles.has("midwife");
   const canPharmacyWrite = canDoctorActions || identityRoles.has("pharmacist");
+  const canReadVisits = ["super_admin", "hospital_admin", "unit_manager", "roster_officer", "registrar", "records_officer", "cashier", "billing_officer", "doctor", "nurse", "midwife"]
+    .some((role) => identityRoles.has(role));
+  const canReadTasks = ["super_admin", "hospital_admin", "doctor", "nurse", "midwife"]
+    .some((role) => identityRoles.has(role));
   const [tab, setTab] = useState<"triage" | "workbench" | "formulary" | "policies">("triage");
   const [visits, setVisits] = useState<VisitRow[]>([]);
   const [units, setUnits] = useState<Unit[]>([]);
@@ -507,31 +513,57 @@ export function ClinicalPage() {
   }, [hasActivePrimaryDiagnosis, diagnosisType]);
 
   const loadBase = useCallback(async () => {
-    try {
-      const [visitResult, refs, taskResult, investigationResult, procedureResult, medicineResult] = await Promise.all([
-        clinicalRequest<VisitRow[]>("visits?status=OPEN"),
-        clinicalRequest<{ units: Unit[]; ewsPolicies: EwsPolicy[] }>("clinical/references"),
-        clinicalRequest<TaskRow[]>("outpatient-tasks?status=OPEN%2CACKNOWLEDGED"),
-        clinicalRequest<CatalogItem[]>("investigations?limit=50"),
-        clinicalRequest<CatalogItem[]>("procedures?limit=50"),
-        clinicalRequest<MedicineItem[]>("medicines?limit=50"),
-      ]);
-      const rows = visitResult.data;
+    const [visitResult, refsResult, taskResult, investigationResult, procedureResult, medicineResult] = await Promise.allSettled([
+      canReadVisits ? clinicalRequest<VisitRow[]>("visits?status=OPEN") : Promise.resolve({ data: [] as VisitRow[] }),
+      clinicalRequest<{ units: Unit[]; ewsPolicies: EwsPolicy[] }>("clinical/references"),
+      canReadTasks ? clinicalRequest<TaskRow[]>("outpatient-tasks?status=OPEN%2CACKNOWLEDGED") : Promise.resolve({ data: [] as TaskRow[] }),
+      clinicalRequest<CatalogItem[]>("investigations?limit=50"),
+      clinicalRequest<CatalogItem[]>("procedures?limit=50"),
+      clinicalRequest<MedicineItem[]>("medicines?limit=50"),
+    ]);
+
+    if (visitResult.status === "fulfilled") {
+      const rows = visitResult.value.data;
       setVisits(rows);
-      setUnits(refs.data.units);
-      setPolicies(refs.data.ewsPolicies);
-      setTasks(taskResult.data);
-      setInvestigations(investigationResult.data);
-      setProcedures(procedureResult.data);
-      setMedicines(medicineResult.data);
       const nextVisitId = rows.some((row) => row.visit.id === activeVisitIdRef.current)
         ? activeVisitIdRef.current
         : rows[0]?.visit.id ?? "";
       selectVisit(nextVisitId);
-    } catch (error) {
-      toast.error(errorMessage(error, "Clinical worklists could not be loaded."));
+    } else {
+      toast.error(errorMessage(visitResult.reason, "Visit worklist could not be loaded."));
     }
-  }, [selectVisit]);
+
+    if (refsResult.status === "fulfilled") {
+      setUnits(refsResult.value.data.units);
+      setPolicies(refsResult.value.data.ewsPolicies);
+    } else {
+      toast.error(errorMessage(refsResult.reason, "Clinical references could not be loaded."));
+    }
+
+    if (taskResult.status === "fulfilled") {
+      setTasks(taskResult.value.data);
+    } else if (canReadTasks) {
+      toast.error(errorMessage(taskResult.reason, "Nursing tasks could not be loaded."));
+    }
+
+    if (investigationResult.status === "fulfilled") {
+      setInvestigations(investigationResult.value.data);
+    } else {
+      toast.error(errorMessage(investigationResult.reason, "Investigations list could not be loaded."));
+    }
+
+    if (procedureResult.status === "fulfilled") {
+      setProcedures(procedureResult.value.data);
+    } else {
+      toast.error(errorMessage(procedureResult.reason, "Procedures list could not be loaded."));
+    }
+
+    if (medicineResult.status === "fulfilled") {
+      setMedicines(medicineResult.value.data);
+    } else {
+      toast.error(errorMessage(medicineResult.reason, "Medicines list could not be loaded."));
+    }
+  }, [canReadTasks, canReadVisits, selectVisit]);
 
   const loadEncounter = useCallback(async (id: string, originatingVisitId: string, selectionGeneration: number) => {
     if (originatingVisitId !== activeVisitIdRef.current ||
@@ -994,38 +1026,49 @@ export function ClinicalPage() {
   };
   const issueCertificate = () => withBusy(async () => {
     if (!encounterId) return;
-    const [result, facility, me] = await Promise.all([
-      clinicalRequest<{ certificateNo: string; verificationCode: string; certType: string; fromDate: string; toDate: string | null; remarks: string | null; issuedAt?: string | null }>(
-      `encounters/${encounterId}/medical-certificates`, { method: "POST", body: certificate },
-      ),
-      clinicalRequest<SetupRecord>("facility").then((response) => response.data).catch(() => null),
-      fetchMe().catch(() => null),
-    ]);
-    const linkedStaff = me?.staff ?? null;
-    const issuerFullName = linkedStaff
-      ? `${linkedStaff.firstName} ${linkedStaff.lastName}`.trim()
-      : identity?.fullName?.trim()
-      || [identity?.firstName, identity?.lastName].filter(Boolean).join(" ").trim()
-      || "Clinical staff";
-    const issuerRole = linkedStaff?.jobRoleName ?? linkedStaff?.position ?? null;
-    printMedicalCertificateDocument({
-      patientName: selectedVisit?.patientName,
-      certificateType: result.data.certType.replaceAll("_", " "),
-      fromDate: result.data.fromDate,
-      toDate: result.data.toDate,
-      remarks: result.data.remarks,
-      certificateNo: result.data.certificateNo,
-      verificationCode: result.data.verificationCode,
-      issuedAt: result.data.issuedAt ?? null,
-      facility,
-      issuer: {
-        fullName: issuerFullName,
-        email: linkedStaff?.email ?? identity?.email ?? null,
-        role: issuerRole,
-        rank: linkedStaff?.position ?? null,
-        phone: linkedStaff?.phone ?? null,
-      },
-    });
+    const printWindow = window.open("", "_blank");
+    if (!printWindow) {
+      toast.error("Allow pop-ups to print this medical certificate.");
+      return;
+    }
+    printWindow.opener = null;
+    try {
+      const [result, facility, me] = await Promise.all([
+        clinicalRequest<{ certificateNo: string; verificationCode: string; certType: string; fromDate: string; toDate: string | null; remarks: string | null; issuedAt?: string | null }>(
+        `encounters/${encounterId}/medical-certificates`, { method: "POST", body: certificate },
+        ),
+        clinicalRequest<SetupRecord>("facility").then((response) => response.data).catch(() => null),
+        fetchMe().catch(() => null),
+      ]);
+      const linkedStaff = me?.staff ?? null;
+      const issuerFullName = linkedStaff
+        ? `${linkedStaff.firstName} ${linkedStaff.lastName}`.trim()
+        : identity?.fullName?.trim()
+        || [identity?.firstName, identity?.lastName].filter(Boolean).join(" ").trim()
+        || "Clinical staff";
+      const issuerRole = linkedStaff?.jobRoleName ?? linkedStaff?.position ?? null;
+      printMedicalCertificateDocument({
+        patientName: selectedVisit?.patientName,
+        certificateType: result.data.certType.replaceAll("_", " "),
+        fromDate: result.data.fromDate,
+        toDate: result.data.toDate,
+        remarks: result.data.remarks,
+        certificateNo: result.data.certificateNo,
+        verificationCode: result.data.verificationCode,
+        issuedAt: result.data.issuedAt ?? null,
+        facility,
+        issuer: {
+          fullName: issuerFullName,
+          email: linkedStaff?.email ?? identity?.email ?? null,
+          role: issuerRole,
+          rank: linkedStaff?.position ?? null,
+          phone: linkedStaff?.phone ?? null,
+        },
+      }, printWindow);
+    } catch (error) {
+      printWindow.close();
+      throw error;
+    }
   }, "Medical certificate issued.");
 
   const updateTask = (id: string, action: "acknowledge" | "resolve") => withBusy(async () => {

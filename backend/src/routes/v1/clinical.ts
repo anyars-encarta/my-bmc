@@ -1465,6 +1465,7 @@ router.patch("/encounters/:id/diagnoses/:diagnosisId", requireAnyRole(DOCTORS), 
           SELECT id
           FROM encounter
           WHERE id = ${encounterId}::uuid
+            AND status = 'OPEN'
           FOR UPDATE
         ),
         target AS (
@@ -1521,11 +1522,28 @@ router.patch("/encounters/:id/diagnoses/:diagnosisId", requireAnyRole(DOCTORS), 
         });
       }
     } else {
-      const [row] = await db.update(diagnosis).set({ diagnosisType: payload.diagnosisType })
-        .where(and(eq(diagnosis.id, diagnosisId), eq(diagnosis.encounterId, encounterId), eq(diagnosis.status, "ACTIVE")))
-        .returning();
+      const switching = await db.execute(sql<{ id: string; diagnosis_type: string }>`
+        WITH locked_encounter AS (
+          SELECT id
+          FROM encounter
+          WHERE id = ${encounterId}::uuid
+            AND status = 'OPEN'
+          FOR UPDATE
+        ),
+        updated AS (
+          UPDATE diagnosis d
+          SET diagnosis_type = ${payload.diagnosisType}
+          WHERE d.id = ${diagnosisId}::uuid
+            AND d.encounter_id = ${encounterId}::uuid
+            AND d.status = 'ACTIVE'
+            AND EXISTS (SELECT 1 FROM locked_encounter)
+          RETURNING d.id, d.diagnosis_type
+        )
+        SELECT id, diagnosis_type FROM updated
+      `);
+      const row = switching.rows[0];
       if (!row) throw notFound("Active diagnosis not found.", "DIAGNOSIS_NOT_FOUND");
-      updated = row;
+      updated = { ...updated, diagnosisType: payload.diagnosisType };
     }
 
     await writeAudit(req, {
@@ -2032,10 +2050,24 @@ router.post("/encounters/:id/prescriptions", requireAnyRole(DOCTORS), async (req
     const itemMedicineById = new Map(medicineRows.map((row) => [row.id, row]));
     const medicineIds = Array.from(new Set(payload.items.map((item) => item.drugId)));
     const medicineDrugMap = new Map<string, string>();
+    const unresolvedMedicineIds: string[] = [];
     for (const medicineId of medicineIds) {
       const sourceMedicine = itemMedicineById.get(medicineId);
       if (!sourceMedicine) {
         throw validationError("One or more selected medicines are inactive or unavailable.", "PRESCRIPTION_DRUG_INVALID");
+      }
+      const [sameIdDrug] = await db.select({ id: drug.id, active: drug.active }).from(drug)
+        .where(eq(drug.id, medicineId))
+        .limit(1);
+      if (sameIdDrug) {
+        if (!sameIdDrug.active) {
+          throw validationError(
+            "Selected medicine is linked to an inactive legacy drug record. Reconcile the legacy drug before prescribing.",
+            "PRESCRIPTION_DRUG_INACTIVE_MAPPING",
+          );
+        }
+        medicineDrugMap.set(medicineId, sameIdDrug.id);
+        continue;
       }
       const [inactiveDrug] = await db.select({ id: drug.id }).from(drug).where(and(
         eq(sql<string>`lower(${drug.genericName})`, sourceMedicine.name.toLocaleLowerCase()),
@@ -2059,25 +2091,7 @@ router.post("/encounters/:id/prescriptions", requireAnyRole(DOCTORS), async (req
         medicineDrugMap.set(medicineId, existingDrug.id);
         continue;
       }
-      const [createdDrug] = await db.insert(drug).values({
-        genericName: sourceMedicine.name,
-        brandName: sourceMedicine.brand,
-        strengthText: sourceMedicine.strength,
-        form: "OTHER",
-        active: true,
-      }).onConflictDoNothing().returning({ id: drug.id });
-      if (createdDrug) {
-        medicineDrugMap.set(medicineId, createdDrug.id);
-        continue;
-      }
-      const [resolvedDrug] = await db.select({ id: drug.id }).from(drug).where(and(
-        eq(sql<string>`lower(${drug.genericName})`, sourceMedicine.name.toLocaleLowerCase()),
-        eq(drug.form, "OTHER"),
-        eq(drug.active, true),
-        sql`coalesce(${drug.strengthText}, '') = coalesce(${sourceMedicine.strength}, '')`,
-      )).limit(1);
-      if (!resolvedDrug) throw new Error("Medicine mapping could not be created.");
-      medicineDrugMap.set(medicineId, resolvedDrug.id);
+      unresolvedMedicineIds.push(medicineId);
     }
     const mappedDrugIds = Array.from(new Set(medicineIds
       .map((medicineId) => medicineDrugMap.get(medicineId))
@@ -2104,8 +2118,7 @@ router.post("/encounters/:id/prescriptions", requireAnyRole(DOCTORS), async (req
     for (const prescribed of payload.items) {
       const itemMedicine = itemMedicineById.get(prescribed.drugId);
       if (!itemMedicine) continue;
-      const mappedDrugId = medicineDrugMap.get(itemMedicine.id);
-      if (!mappedDrugId) continue;
+      const mappedDrugId = medicineDrugMap.get(itemMedicine.id) ?? itemMedicine.id;
       const currentGenericName = mappedDrugById.get(mappedDrugId)?.genericName ?? itemMedicine.name;
       const currentGeneric = currentGenericName.toLocaleLowerCase();
       const interactingGenerics = Array.from(new Set([
@@ -2114,8 +2127,9 @@ router.post("/encounters/:id/prescriptions", requireAnyRole(DOCTORS), async (req
           .filter((other) => other.drugId !== itemMedicine.id)
           .map((other) => {
             const mappedId = medicineDrugMap.get(other.drugId);
-            if (!mappedId) return null;
-            return mappedDrugById.get(mappedId)?.genericName.toLocaleLowerCase() ?? null;
+            const mappedGeneric = mappedId ? mappedDrugById.get(mappedId)?.genericName : null;
+            if (mappedGeneric) return mappedGeneric.toLocaleLowerCase();
+            return itemMedicineById.get(other.drugId)?.name.toLocaleLowerCase() ?? null;
           })
           .filter((name): name is string => Boolean(name)),
       ]));
@@ -2151,6 +2165,31 @@ router.post("/encounters/:id/prescriptions", requireAnyRole(DOCTORS), async (req
         alertOverrideReason: alert ? reasons.get(alert.code) ?? null : null,
       };
     });
+    for (const medicineId of unresolvedMedicineIds) {
+      const sourceMedicine = itemMedicineById.get(medicineId);
+      if (!sourceMedicine) {
+        throw validationError("One or more selected medicines are inactive or unavailable.", "PRESCRIPTION_DRUG_INVALID");
+      }
+      const [createdDrug] = await db.insert(drug).values({
+        genericName: sourceMedicine.name,
+        brandName: sourceMedicine.brand,
+        strengthText: sourceMedicine.strength,
+        form: "OTHER",
+        active: true,
+      }).onConflictDoNothing().returning({ id: drug.id });
+      if (createdDrug) {
+        medicineDrugMap.set(medicineId, createdDrug.id);
+        continue;
+      }
+      const [resolvedDrug] = await db.select({ id: drug.id }).from(drug).where(and(
+        eq(sql<string>`lower(${drug.genericName})`, sourceMedicine.name.toLocaleLowerCase()),
+        eq(drug.form, "OTHER"),
+        eq(drug.active, true),
+        sql`coalesce(${drug.strengthText}, '') = coalesce(${sourceMedicine.strength}, '')`,
+      )).limit(1);
+      if (!resolvedDrug) throw new Error("Medicine mapping could not be created.");
+      medicineDrugMap.set(medicineId, resolvedDrug.id);
+    }
     const orderId = randomUUID();
     const prescriptionId = randomUUID();
     const orderNo = `ORD-${randomUUID().replace(/-/g, "").slice(0, 12)}`;

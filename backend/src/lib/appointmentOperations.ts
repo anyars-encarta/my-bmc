@@ -161,7 +161,11 @@ export const generateAppointmentSlots = async (now = new Date(), days = appointm
               eq(appointmentSlot.startsAt, new Date(startsAt)),
               eq(appointmentSlot.status, "OPEN"),
               isNotNull(appointmentSlot.providerStaffId),
-              or(isNotNull(appointmentSlot.templateId), isNotNull(appointmentSlot.rosterEntryId)),
+              or(
+                isNotNull(appointmentSlot.templateId),
+                isNotNull(appointmentSlot.rosterEntryId),
+                sql`${appointmentSlot.bookedCount} > 0`,
+              ),
             ))
             .limit(1);
           if (openProviderSlot) continue;

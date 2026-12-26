@@ -408,6 +408,8 @@ function SidebarHeader() {
             "transition-opacity",
             "duration-200",
             {
+              "w-0 max-w-0 overflow-hidden": !open && !isMobile,
+              "w-auto": open || isMobile,
               "opacity-0": !open,
               "opacity-100": open,
             },
