@@ -28,6 +28,7 @@ import { isAppRole } from "../../lib/appRoles.js";
 import { requireAnyRole } from "../../lib/platform.js";
 import { assertChartAccess, findActiveBreakGlassPatientIds, patientActor } from "../../lib/patientAccess.js";
 import { resolvePatientUnitScope } from "../../lib/patientHttp.js";
+import { resolvePatientAccessLevel } from "../../lib/patientRules.js";
 
 const router = Router();
 const DAY_MS = 24 * 60 * 60_000;
@@ -246,13 +247,22 @@ const templateSchema = templateBaseSchema.refine((value) => value.endTime > valu
   path: ["validTo"],
 });
 const templatePatchSchema = templateBaseSchema.partial();
-const bookSchema = z.object({
+const bookBaseSchema = z.object({
   patientId: uuid,
-  slotId: uuid,
   appointmentType: z.enum(appointmentTypes).default("NEW"),
   reason: optionalText(300),
   bookedVia: z.enum(bookedViaTypes).default("FRONT_DESK"),
 });
+const bookSchema = z.union([
+  bookBaseSchema.extend({ slotId: uuid }),
+  bookBaseSchema.extend({
+    slotId: z.undefined().optional(),
+    orgUnitId: uuid,
+    scheduledStart: z.coerce.date(),
+    durationMinutes: z.coerce.number().int().min(5).max(240),
+    providerStaffId: uuid.nullish().transform((value) => value ?? null),
+  }),
+]);
 const cancelSchema = z.object({ reason: z.string().trim().min(1).max(300) });
 const appointmentPatchSchema = z.object({
   status: z.enum(["BOOKED", "CONFIRMED"] as const).optional(),
@@ -817,12 +827,132 @@ router.post("/appointments", requireAnyRole([...APPOINTMENT_WRITE_ROLES]), async
     }])).has(person.id)) {
       throw forbidden("You do not have access to book this patient.", "PATIENT_ACCESS_REQUIRED");
     }
-    const [targetSlot] = await db.select({ orgUnitId: appointmentSlot.orgUnitId })
+    if ("orgUnitId" in input) {
+      await checkUnitAccess(req, input.orgUnitId);
+      await assertClinicUnit(input.orgUnitId);
+      await assertClinicalProvider(input.providerStaffId);
+      if (input.scheduledStart <= new Date()) {
+        throw validationError("Choose a future appointment time.", "APPOINTMENT_TIME_INVALID");
+      }
+      const holidayResult = await db.execute(sql<{ holiday_date: string }>`
+        SELECT holiday_date
+        FROM public_holiday
+        WHERE holiday_date = ${input.scheduledStart}::date
+        LIMIT 1
+      `);
+      if (holidayResult.rows[0]) {
+        throw validationError("Appointments cannot be booked on public holidays.", "APPOINTMENT_HOLIDAY_BLOCKED");
+      }
+      const scheduledEnd = new Date(input.scheduledStart.getTime() + input.durationMinutes * 60_000);
+      const result = await db.execute(sql`
+        WITH provider_gate AS (
+          SELECT 'NO_PROVIDER'::text AS key
+          WHERE ${input.providerStaffId}::uuid IS NULL
+          UNION ALL
+          SELECT locked.provider_key
+          FROM (
+            UPDATE staff s
+               SET updated_at = s.updated_at
+             WHERE ${input.providerStaffId}::uuid IS NOT NULL
+               AND s.id = ${input.providerStaffId}::uuid
+               AND NOT EXISTS (
+                 SELECT 1
+                 FROM appointment a
+                 WHERE a.provider_staff_id = ${input.providerStaffId}::uuid
+                   AND a.status IN ('BOOKED', 'CONFIRMED', 'CHECKED_IN', 'IN_PROGRESS')
+                   AND tstzrange(a.scheduled_start, a.scheduled_end, '[)') && tstzrange(${input.scheduledStart}, ${scheduledEnd}, '[)')
+               )
+            RETURNING s.id::text AS provider_key
+          ) locked
+        ),
+        reusable_slot AS (
+          UPDATE appointment_slot s
+             SET booked_count = 1
+           WHERE s.id = (
+             SELECT slot.id
+             FROM appointment_slot slot
+             WHERE slot.org_unit_id = ${input.orgUnitId}::uuid
+               AND slot.provider_staff_id IS NOT DISTINCT FROM ${input.providerStaffId}::uuid
+               AND slot.starts_at = ${input.scheduledStart}
+               AND slot.ends_at = ${scheduledEnd}
+               AND slot.status = 'OPEN'
+               AND slot.booked_count = 0
+               AND slot.template_id IS NULL
+               AND slot.roster_entry_id IS NULL
+               AND EXISTS (SELECT 1 FROM provider_gate)
+             LIMIT 1
+             FOR UPDATE
+           )
+          RETURNING s.id, s.org_unit_id, s.provider_staff_id, s.starts_at, s.ends_at
+        ),
+        new_slot AS (
+          INSERT INTO appointment_slot (
+            org_unit_id, provider_staff_id, starts_at, ends_at, capacity, booked_count, status
+          ) SELECT
+            ${input.orgUnitId}::uuid, ${input.providerStaffId}::uuid,
+            ${input.scheduledStart}, ${scheduledEnd}, 1, 1, 'OPEN'
+          FROM provider_gate
+          WHERE NOT EXISTS (SELECT 1 FROM reusable_slot)
+          AND NOT EXISTS (
+            SELECT 1
+            FROM public_holiday h
+            WHERE h.holiday_date = ${input.scheduledStart}::date
+          )
+          RETURNING id, org_unit_id, provider_staff_id, starts_at, ends_at
+        ),
+        chosen_slot AS (
+          SELECT id, org_unit_id, provider_staff_id, starts_at, ends_at FROM reusable_slot
+          UNION ALL
+          SELECT id, org_unit_id, provider_staff_id, starts_at, ends_at FROM new_slot
+          LIMIT 1
+        )
+        INSERT INTO appointment (
+          patient_id, slot_id, org_unit_id, provider_staff_id, appointment_type,
+          scheduled_start, scheduled_end, status, reason, booked_via, booked_by
+        )
+        SELECT ${input.patientId}::uuid, chosen_slot.id, chosen_slot.org_unit_id, chosen_slot.provider_staff_id,
+          ${input.appointmentType}, chosen_slot.starts_at, chosen_slot.ends_at, 'BOOKED',
+          ${input.reason}, ${input.bookedVia}, ${req.user?.id ?? "system"}
+        FROM chosen_slot
+        RETURNING id, patient_id AS "patientId", slot_id AS "slotId", org_unit_id AS "orgUnitId",
+          provider_staff_id AS "providerStaffId", appointment_type AS "appointmentType",
+          scheduled_start AS "scheduledStart", scheduled_end AS "scheduledEnd", status, reason,
+          booked_via AS "bookedVia", booked_by AS "bookedBy",
+          cancelled_reason AS "cancelledReason", rescheduled_from_id AS "rescheduledFromId",
+          reminder_sent_at AS "reminderSentAt", checked_in_at AS "checkedInAt", visit_id AS "visitId"
+      `);
+      const created = result.rows[0] as Appointment | undefined;
+      if (!created) throw conflict("That appointment time is no longer available.", "SLOT_FULL");
+      res.status(201).json({ data: created });
+      return;
+    }
+    const [targetSlot] = await db.select({
+      orgUnitId: appointmentSlot.orgUnitId,
+      providerStaffId: appointmentSlot.providerStaffId,
+      startsAt: appointmentSlot.startsAt,
+      endsAt: appointmentSlot.endsAt,
+    })
       .from(appointmentSlot).where(eq(appointmentSlot.id, input.slotId)).limit(1);
     if (!targetSlot) throw conflict("That appointment slot is no longer available.", "SLOT_FULL");
     await checkUnitAccess(req, targetSlot.orgUnitId);
     const result = await db.execute(sql`
-      WITH claimed AS (
+      WITH provider_gate AS (
+        UPDATE staff s
+           SET updated_at = s.updated_at
+         WHERE s.id = ${targetSlot.providerStaffId}::uuid
+           AND NOT EXISTS (
+             SELECT 1
+             FROM appointment a
+             JOIN appointment_slot ds ON ds.id = a.slot_id
+             WHERE a.provider_staff_id = ${targetSlot.providerStaffId}::uuid
+               AND a.status IN ('BOOKED', 'CONFIRMED', 'CHECKED_IN', 'IN_PROGRESS')
+               AND ds.template_id IS NULL
+               AND ds.roster_entry_id IS NULL
+               AND tstzrange(a.scheduled_start, a.scheduled_end, '[)') && tstzrange(${targetSlot.startsAt}, ${targetSlot.endsAt}, '[)')
+           )
+        RETURNING s.id
+      ),
+      claimed AS (
         UPDATE appointment_slot s
            SET booked_count = s.booked_count + 1
          WHERE s.id = ${input.slotId}
@@ -831,6 +961,18 @@ router.post("/appointments", requireAnyRole([...APPOINTMENT_WRITE_ROLES]), async
            AND s.booked_count < s.capacity + COALESCE((
              SELECT t.overbook_limit FROM clinic_session_template t WHERE t.id = s.template_id
            ), 0)
+           AND (${targetSlot.providerStaffId}::uuid IS NULL OR EXISTS (SELECT 1 FROM provider_gate))
+           AND NOT EXISTS (
+             SELECT 1
+             FROM appointment a
+             JOIN appointment_slot ds ON ds.id = a.slot_id
+             WHERE s.provider_staff_id IS NOT NULL
+               AND a.provider_staff_id = s.provider_staff_id
+               AND a.status IN ('BOOKED', 'CONFIRMED', 'CHECKED_IN', 'IN_PROGRESS')
+               AND ds.template_id IS NULL
+               AND ds.roster_entry_id IS NULL
+               AND tstzrange(a.scheduled_start, a.scheduled_end, '[)') && tstzrange(s.starts_at, s.ends_at, '[)')
+           )
          RETURNING s.*
       )
       INSERT INTO appointment (
@@ -865,6 +1007,10 @@ router.post("/appointments", requireAnyRole([...APPOINTMENT_WRITE_ROLES]), async
   } catch (error) {
     if (hasSqlStateCause(error, "23P01")) {
       next(conflict("The patient already has an overlapping appointment.", "PATIENT_APPOINTMENT_OVERLAP"));
+      return;
+    }
+    if (hasSqlStateCause(error, "23505")) {
+      next(conflict("That appointment time is no longer available.", "SLOT_FULL"));
       return;
     }
     next(error);
@@ -929,7 +1075,12 @@ router.post("/appointments/:id/reschedule", requireAnyRole([...APPOINTMENT_WRITE
     const id = requestId(req, "id");
     const input = parseBody(rescheduleSchema, req.body);
     await ensureAppointmentAccess(req, id);
-    const [targetSlot] = await db.select({ orgUnitId: appointmentSlot.orgUnitId })
+    const [targetSlot] = await db.select({
+      orgUnitId: appointmentSlot.orgUnitId,
+      providerStaffId: appointmentSlot.providerStaffId,
+      startsAt: appointmentSlot.startsAt,
+      endsAt: appointmentSlot.endsAt,
+    })
       .from(appointmentSlot).where(eq(appointmentSlot.id, input.slotId)).limit(1);
     if (!targetSlot) throw conflict("The new appointment slot is no longer available.", "SLOT_FULL");
     await checkUnitAccess(req, targetSlot.orgUnitId);
@@ -938,6 +1089,22 @@ router.post("/appointments/:id/reschedule", requireAnyRole([...APPOINTMENT_WRITE
         SELECT * FROM appointment
          WHERE id = ${id}::uuid AND status IN ('BOOKED', 'CONFIRMED')
          FOR UPDATE
+      ), provider_gate AS (
+        UPDATE staff s
+           SET updated_at = s.updated_at
+         WHERE s.id = ${targetSlot.providerStaffId}::uuid
+           AND NOT EXISTS (
+             SELECT 1
+             FROM appointment a
+             JOIN appointment_slot ds ON ds.id = a.slot_id
+             WHERE a.provider_staff_id = ${targetSlot.providerStaffId}::uuid
+               AND a.status IN ('BOOKED', 'CONFIRMED', 'CHECKED_IN', 'IN_PROGRESS')
+               AND a.id <> (SELECT id FROM old_record)
+               AND ds.template_id IS NULL
+               AND ds.roster_entry_id IS NULL
+               AND tstzrange(a.scheduled_start, a.scheduled_end, '[)') && tstzrange(${targetSlot.startsAt}, ${targetSlot.endsAt}, '[)')
+           )
+        RETURNING s.id
       ), claimed AS (
         UPDATE appointment_slot s
            SET booked_count = s.booked_count + 1
@@ -949,6 +1116,19 @@ router.post("/appointments/:id/reschedule", requireAnyRole([...APPOINTMENT_WRITE
            ), 0)
            AND EXISTS (SELECT 1 FROM old_record)
            AND s.id IS DISTINCT FROM (SELECT slot_id FROM old_record)
+           AND (${targetSlot.providerStaffId}::uuid IS NULL OR EXISTS (SELECT 1 FROM provider_gate))
+           AND NOT EXISTS (
+             SELECT 1
+             FROM appointment a
+             JOIN appointment_slot ds ON ds.id = a.slot_id
+             WHERE s.provider_staff_id IS NOT NULL
+               AND a.provider_staff_id = s.provider_staff_id
+               AND a.status IN ('BOOKED', 'CONFIRMED', 'CHECKED_IN', 'IN_PROGRESS')
+               AND a.id <> (SELECT id FROM old_record)
+               AND ds.template_id IS NULL
+               AND ds.roster_entry_id IS NULL
+               AND tstzrange(a.scheduled_start, a.scheduled_end, '[)') && tstzrange(s.starts_at, s.ends_at, '[)')
+           )
          RETURNING s.*
       ), marked AS (
         UPDATE appointment a
@@ -1098,6 +1278,9 @@ router.get("/visits", requireAnyRole([...APPOINTMENT_READ_ROLES]), async (req, r
     const rows = await db.select({
       visit,
       patientName: sql<string>`concat(${patient.firstName}, ' ', ${patient.lastName})`,
+      sex: patient.sex,
+      dateOfBirth: patient.dateOfBirth,
+      phone: patient.phone,
       patientId: patient.id,
       confidentiality: patient.confidentiality,
       registeredUnitId: patient.registeredUnitId,
@@ -1122,10 +1305,24 @@ router.get("/visits", requireAnyRole([...APPOINTMENT_READ_ROLES]), async (req, r
       confidentiality: row.confidentiality,
       registeredUnitId: row.registeredUnitId,
     })));
-    res.json({ data: rows.map(({ patientId, confidentiality, registeredUnitId, ...row }) => ({
-      ...row,
-      patientName: masked.has(patientId) ? "Restricted record" : row.patientName,
-    })) });
+    const accessLevel = resolvePatientAccessLevel(req.user?.roles ?? []);
+    res.json({ data: rows.map(({ patientId, confidentiality, registeredUnitId, ...row }) => {
+      if (masked.has(patientId)) {
+        return {
+          ...row,
+          patientName: "Restricted record",
+          sex: null,
+          dateOfBirth: null,
+          phone: null,
+        };
+      }
+      return {
+        ...row,
+        sex: accessLevel ? row.sex : null,
+        dateOfBirth: accessLevel ? row.dateOfBirth : null,
+        phone: accessLevel === "MINIMAL" || accessLevel === null ? null : row.phone,
+      };
+    }) });
   } catch (error) {
     next(error);
   }

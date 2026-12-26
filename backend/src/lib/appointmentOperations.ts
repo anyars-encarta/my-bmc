@@ -1,4 +1,4 @@
-import { and, asc, eq, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, isNotNull, isNull, or, sql } from "drizzle-orm";
 
 import { db } from "../db/index.js";
 import {
@@ -104,6 +104,7 @@ export const generateAppointmentSlots = async (now = new Date(), days = appointm
             eq(appointmentSlot.orgUnitId, template.orgUnitId),
             isNull(appointmentSlot.providerStaffId),
             eq(appointmentSlot.startsAt, new Date(startsAt)),
+            or(isNotNull(appointmentSlot.templateId), isNotNull(appointmentSlot.rosterEntryId)),
           )).limit(1);
           if (existingSlot && existingSlot.bookedCount > capacity + template.overbookLimit) {
             await db.update(appointmentSlot).set({
@@ -126,11 +127,27 @@ export const generateAppointmentSlots = async (now = new Date(), days = appointm
               }).onConflictDoUpdate({
                 target: [appointmentSlot.orgUnitId, appointmentSlot.providerStaffId, appointmentSlot.startsAt],
                 set: {
-                  templateId: template.id,
-                  rosterEntryId: window.entry.id,
-                  endsAt: new Date(endsAt),
-                  capacity: template.capacityPerSlot,
-                  status: sql`CASE WHEN ${appointmentSlot.status} = 'BLOCKED' THEN 'BLOCKED' ELSE 'OPEN' END`,
+                  templateId: sql`CASE
+                    WHEN ${appointmentSlot.templateId} IS NULL AND ${appointmentSlot.rosterEntryId} IS NULL THEN ${appointmentSlot.templateId}
+                    ELSE ${template.id}::uuid
+                  END`,
+                  rosterEntryId: sql`CASE
+                    WHEN ${appointmentSlot.templateId} IS NULL AND ${appointmentSlot.rosterEntryId} IS NULL THEN ${appointmentSlot.rosterEntryId}
+                    ELSE ${window.entry.id}::uuid
+                  END`,
+                  endsAt: sql`CASE
+                    WHEN ${appointmentSlot.templateId} IS NULL AND ${appointmentSlot.rosterEntryId} IS NULL THEN ${appointmentSlot.endsAt}
+                    ELSE ${new Date(endsAt)}
+                  END`,
+                  capacity: sql`CASE
+                    WHEN ${appointmentSlot.templateId} IS NULL AND ${appointmentSlot.rosterEntryId} IS NULL THEN GREATEST(${appointmentSlot.capacity}, ${template.capacityPerSlot})
+                    ELSE ${template.capacityPerSlot}
+                  END`,
+                  status: sql`CASE
+                    WHEN ${appointmentSlot.templateId} IS NULL AND ${appointmentSlot.rosterEntryId} IS NULL THEN ${appointmentSlot.status}
+                    WHEN ${appointmentSlot.status} = 'BLOCKED' THEN 'BLOCKED'
+                    ELSE 'OPEN'
+                  END`,
                 },
               }).returning({ id: appointmentSlot.id });
               if (replacement) createdOrUpdated += 1;
@@ -144,6 +161,11 @@ export const generateAppointmentSlots = async (now = new Date(), days = appointm
               eq(appointmentSlot.startsAt, new Date(startsAt)),
               eq(appointmentSlot.status, "OPEN"),
               isNotNull(appointmentSlot.providerStaffId),
+              or(
+                isNotNull(appointmentSlot.templateId),
+                isNotNull(appointmentSlot.rosterEntryId),
+                sql`${appointmentSlot.bookedCount} > 0`,
+              ),
             ))
             .limit(1);
           if (openProviderSlot) continue;
@@ -160,11 +182,27 @@ export const generateAppointmentSlots = async (now = new Date(), days = appointm
         }).onConflictDoUpdate({
           target: [appointmentSlot.orgUnitId, appointmentSlot.providerStaffId, appointmentSlot.startsAt],
           set: {
-            templateId: template.id,
-            rosterEntryId: selected?.entry.id ?? null,
-            endsAt: new Date(endsAt),
-            capacity,
-            status: sql`CASE WHEN ${appointmentSlot.status} = 'BLOCKED' THEN 'BLOCKED' ELSE 'OPEN' END`,
+            templateId: sql`CASE
+              WHEN ${appointmentSlot.templateId} IS NULL AND ${appointmentSlot.rosterEntryId} IS NULL THEN ${appointmentSlot.templateId}
+              ELSE ${template.id}::uuid
+            END`,
+            rosterEntryId: sql`CASE
+              WHEN ${appointmentSlot.templateId} IS NULL AND ${appointmentSlot.rosterEntryId} IS NULL THEN ${appointmentSlot.rosterEntryId}
+              ELSE ${selected?.entry.id ?? null}::uuid
+            END`,
+            endsAt: sql`CASE
+              WHEN ${appointmentSlot.templateId} IS NULL AND ${appointmentSlot.rosterEntryId} IS NULL THEN ${appointmentSlot.endsAt}
+              ELSE ${new Date(endsAt)}
+            END`,
+            capacity: sql`CASE
+              WHEN ${appointmentSlot.templateId} IS NULL AND ${appointmentSlot.rosterEntryId} IS NULL THEN GREATEST(${appointmentSlot.capacity}, ${capacity})
+              ELSE ${capacity}
+            END`,
+            status: sql`CASE
+              WHEN ${appointmentSlot.templateId} IS NULL AND ${appointmentSlot.rosterEntryId} IS NULL THEN ${appointmentSlot.status}
+              WHEN ${appointmentSlot.status} = 'BLOCKED' THEN 'BLOCKED'
+              ELSE 'OPEN'
+            END`,
           },
         }).returning({ id: appointmentSlot.id });
         if (slot) createdOrUpdated += 1;
@@ -188,9 +226,8 @@ export const closeInvalidAppointmentSlots = async (now = new Date(), forceCloseS
            OR s.booked_count > s.capacity + COALESCE((
              SELECT t.overbook_limit FROM clinic_session_template t WHERE t.id = s.template_id
            ), 0)
-           OR
-           s.template_id IS NULL
-           OR NOT EXISTS (
+           OR (
+             s.template_id IS NOT NULL AND NOT EXISTS (
              SELECT 1 FROM clinic_session_template t
               WHERE t.id = s.template_id
                 AND t.active = true
@@ -202,6 +239,7 @@ export const closeInvalidAppointmentSlots = async (now = new Date(), forceCloseS
                 AND s.starts_at::time >= t.start_time
                 AND s.ends_at::time <= t.end_time
                 AND extract(epoch FROM (s.ends_at - s.starts_at)) / 60 = t.slot_minutes
+             )
            )
            OR EXISTS (
              SELECT 1 FROM public_holiday h
@@ -213,7 +251,8 @@ export const closeInvalidAppointmentSlots = async (now = new Date(), forceCloseS
                 AND u.is_clinical = true
                 AND u.active = true
            )
-           OR NOT EXISTS (
+           OR (
+             s.roster_entry_id IS NOT NULL AND NOT EXISTS (
              SELECT 1
                FROM roster_entry r
                JOIN staff st ON st.id = r.staff_id
@@ -233,6 +272,7 @@ export const closeInvalidAppointmentSlots = async (now = new Date(), forceCloseS
                      AND lr.start_date <= r.roster_date
                      AND lr.end_date >= r.roster_date
                 )
+             )
            )
          )
        RETURNING s.id

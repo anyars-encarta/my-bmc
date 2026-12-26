@@ -74,6 +74,8 @@ export interface StaffLicenseRecord {
   licenceNo: string;
   issuedOn?: string | null;
   expiresOn: string;
+  verifiedAt?: string | null;
+  verifiedBy?: string | null;
   status: "ACTIVE" | "EXPIRED" | "SUSPENDED" | "REVOKED";
 }
 

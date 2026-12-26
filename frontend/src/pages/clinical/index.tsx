@@ -1,10 +1,18 @@
-import { AlertTriangle, ClipboardPlus, FileText, HeartPulse, Pill, Printer, RefreshCw, ShieldCheck } from "lucide-react";
+import { AlertTriangle, ClipboardPlus, FileText, HeartPulse, Pill, Printer, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -16,10 +24,16 @@ import { RegistryError, errorMessage, withQuery } from "@/lib/patients-api";
 import { clinicalRequest } from "@/lib/clinical-api";
 import { useDebouncedValue } from "@/hooks/use-registry";
 import { useGetIdentity } from "@refinedev/core";
+import PageLoader from "@/components/PageLoader";
+import type { SetupRecord } from "@/types/domain";
+import { fetchMe } from "@/providers/me";
 
 type VisitRow = {
   visit: { id: string; visitType: string; payerType: string; currentUnitId: string | null; openedAt: string; status: string };
   patientName: string;
+  sex: string | null;
+  dateOfBirth: string | null;
+  phone: string | null;
   unitName: string | null;
 };
 type Unit = { id: string; code: string; name: string };
@@ -82,7 +96,8 @@ type EncounterRecord = {
   orders: Array<{ id: string; orderType: string; status: string; priority: string; clinicalIndication: string | null; paymentRequired: boolean; paymentClearedAt: string | null }>;
   prescriptions: Array<{ id: string; rxNo: string; status: string; validUntil: string | null; items: Array<{ id: string; drugId: string; dose: string; doseUnit: string; frequencyCode: string; route: string; quantityPrescribed: string }> }>;
 };
-type SearchOption = { id: string; label: string; description?: string; route?: string | null };
+type SearchOption = { id: string; label: string; description?: string; route?: string | null; searchTerm?: string };
+type DiagnosisType = "PRIMARY" | "SECONDARY" | "DIFFERENTIAL";
 type SafetyAlert = { code: string; message: string };
 type SafetyOverride = { code: string; reason: string };
 type SafetyRequest = (overrides: SafetyOverride[]) => Promise<void>;
@@ -97,10 +112,48 @@ type TaskRow = {
   mrn: string;
   unitName: string;
 };
+type CatalogItem = {
+  id: string;
+  gDrg: string;
+  name: string;
+  covered: boolean;
+  nhisTariff: string | null;
+  topup: string | null;
+  selfTariff: string | null;
+};
+type MedicineItem = {
+  id: string;
+  code: string;
+  name: string;
+  strength: string | null;
+  brand: string | null;
+  covered: boolean;
+  nhisTariff: string | null;
+  topup: string | null;
+  selfTariff: string | null;
+};
 type PreparedImport = {
   type: "drug" | "icd10";
   rows: Array<Record<string, unknown>>;
   validated: boolean;
+};
+type IdentityProfile = {
+  roles?: string[];
+  role?: string;
+  fullName?: string;
+  firstName?: string;
+  lastName?: string;
+  email?: string;
+};
+type RemovalReasonRequest = {
+  id: string;
+  entityLabel: "order" | "prescription";
+  endpoint: string;
+  successMessage: string;
+};
+type RemovingTarget = {
+  entity: "diagnosis" | "order" | "prescription";
+  id: string;
 };
 
 const EMPTY_VITALS = {
@@ -109,10 +162,47 @@ const EMPTY_VITALS = {
   gcs: "", avpu: "", muacCm: "",
 };
 const encounterTypes = ["CONSULTATION", "REVIEW", "ED_CONSULT", "PROCEDURE", "ANTENATAL", "NURSING"];
+const diagnosisTypeOptions: DiagnosisType[] = ["PRIMARY", "SECONDARY", "DIFFERENTIAL"];
 const triageCategories = ["RED", "ORANGE", "YELLOW", "GREEN", "BLUE"];
 const medicationFrequencies = ["OD", "BD", "TDS", "QID", "Q4H", "Q6H", "Q8H", "Q12H", "NOCTE", "STAT", "PRN", "WEEKLY"];
 const dispositions = ["DISCHARGED_HOME", "ADMITTED", "REFERRED_OUT", "OBSERVATION", "FOLLOW_UP", "LAMA", "DIED", "LEFT_WITHOUT_BEING_SEEN"];
 const nullableNumber = (value: string) => value.trim() ? Number(value) : null;
+const formatDateForInput = (date: Date) => {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+};
+const computePrescriptionExpiry = (durationDays: string) => {
+  const parsed = Number(durationDays);
+  if (!Number.isInteger(parsed) || parsed < 1) return "";
+  const baseDate = new Date();
+  const expiryDate = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate());
+  expiryDate.setDate(expiryDate.getDate() + parsed);
+  return formatDateForInput(expiryDate);
+};
+const computeAgeYears = (dateOfBirth: string | null) => {
+  if (!dateOfBirth) return null;
+  const birth = new Date(`${dateOfBirth}T00:00:00`);
+  if (Number.isNaN(birth.getTime())) return null;
+  const now = new Date();
+  let age = now.getFullYear() - birth.getFullYear();
+  const hasHadBirthday =
+    now.getMonth() > birth.getMonth()
+    || (now.getMonth() === birth.getMonth() && now.getDate() >= birth.getDate());
+  if (!hasHadBirthday) age -= 1;
+  return age >= 0 ? age : null;
+};
+const createDefaultPrescriptionState = () => ({
+  dose: "",
+  doseUnit: "mg",
+  frequencyCode: "BD",
+  route: "ORAL",
+  durationDays: "5",
+  quantity: "10",
+  validUntil: computePrescriptionExpiry("5"),
+  instructions: "",
+});
 const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (char) => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
 }[char] ?? char));
@@ -127,6 +217,52 @@ const printDocument = (title: string, lines: Array<[string, string | null | unde
   const rows = lines.filter(([, value]) => value).map(([label, value]) =>
     `<p><strong>${escapeHtml(label)}:</strong> ${escapeHtml(value ?? "")}</p>`).join("");
   child.document.write(`<!doctype html><html><head><title>${escapeHtml(title)}</title><style>body{font:16px sans-serif;max-width:760px;margin:40px auto;padding:24px}h1{border-bottom:2px solid #222;padding-bottom:12px}p{margin:14px 0}@media print{button{display:none}}</style></head><body><h1>${escapeHtml(title)}</h1>${rows}<button onclick="window.print()">Print</button></body></html>`);
+  child.document.close();
+};
+
+const printMedicalCertificateDocument = (payload: {
+  patientName: string | null | undefined;
+  certificateType: string;
+  fromDate: string;
+  toDate: string | null;
+  remarks: string | null;
+  certificateNo: string;
+  verificationCode: string;
+  issuedAt?: string | null;
+  facility: SetupRecord | null;
+  issuer: { fullName: string; email: string | null; role: string | null; rank: string | null; phone: string | null };
+}, printWindow?: Window | null) => {
+  const child = printWindow ?? window.open("", "_blank");
+  if (!child) {
+    toast.error("Allow pop-ups to print this medical certificate.");
+    return;
+  }
+  child.opener = null;
+  const facilityName = payload.facility?.facilityName?.trim() || "Facility";
+  const facilityAddress = payload.facility?.address?.trim() || null;
+  const facilityContact = [payload.facility?.telephone?.trim(), payload.facility?.email?.trim()].filter(Boolean).join(" · ") || null;
+  const logoUrl = payload.facility?.logoUrl?.trim() || null;
+  const issuedOnText = payload.issuedAt ? new Date(payload.issuedAt).toLocaleString() : new Date().toLocaleString();
+  const entries: Array<[string, string | null | undefined]> = [
+    ["Patient", payload.patientName ?? null],
+    ["Certificate type", payload.certificateType],
+    ["From", payload.fromDate],
+    ["To", payload.toDate],
+    ["Remarks", payload.remarks],
+    ["Certificate number", payload.certificateNo],
+    ["Verification code", payload.verificationCode],
+    ["Issued at", issuedOnText],
+    ["Issued by", payload.issuer.fullName],
+    ["Issuer rank", payload.issuer.rank],
+    ["Issuer contact", payload.issuer.email],
+    ["Issuer phone", payload.issuer.phone],
+    ["Issuer role", payload.issuer.role],
+  ];
+  const rows = entries.filter(([, value]) => value).map(([label, value]) =>
+    `<p><strong>${escapeHtml(label)}:</strong> ${escapeHtml(String(value))}</p>`).join("");
+  const logo = logoUrl ? `<img src="${escapeHtml(logoUrl)}" alt="${escapeHtml(facilityName)} logo" style="height:72px;max-width:180px;object-fit:contain;" />` : "";
+  const facilityMeta = [facilityAddress, facilityContact].filter(Boolean).map((text) => `<p>${escapeHtml(text!)}</p>`).join("");
+  child.document.write(`<!doctype html><html><head><title>${escapeHtml("Medical certificate")}</title><style>body{font:16px sans-serif;max-width:820px;margin:32px auto;padding:24px}.header{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;border-bottom:2px solid #222;padding-bottom:12px;margin-bottom:16px}.header h1{margin:0 0 6px 0}.header p{margin:2px 0;color:#333}.section-title{font-size:20px;margin:0 0 12px 0}p{margin:10px 0}.print-btn{margin-top:20px}@media print{.print-btn{display:none}}</style></head><body><div class="header"><div><h1>${escapeHtml(facilityName)}</h1>${facilityMeta}</div>${logo}</div><h2 class="section-title">Medical Certificate</h2>${rows}<button class="print-btn" onclick="window.print()">Print</button></body></html>`);
   child.document.close();
 };
 
@@ -152,11 +288,13 @@ function AsyncClinicalPicker({
   const query = useDebouncedValue(term.trim(), 250);
   useEffect(() => {
     if (!open || query.length < 2) {
+      setLoading(false);
       setOptions([]);
       return;
     }
     let active = true;
     setLoading(true);
+    setOptions([]);
     search(query).then((rows) => { if (active) setOptions(rows); }).catch((error: unknown) => {
       if (active) toast.error(errorMessage(error, "Search failed."));
     }).finally(() => { if (active) setLoading(false); });
@@ -257,8 +395,16 @@ function parseCsv(text: string): Array<Record<string, string>> {
 }
 
 export function ClinicalPage() {
-  const { data: identity } = useGetIdentity<{ roles?: string[] }>();
-  const isAdmin = (identity?.roles ?? []).some((role) => role === "super_admin" || role === "hospital_admin");
+  const { data: identity } = useGetIdentity<IdentityProfile>();
+  const identityRoles = new Set([...(identity?.roles ?? []), ...(identity?.role ? [identity.role] : [])]);
+  const isAdmin = identityRoles.has("super_admin") || identityRoles.has("hospital_admin");
+  const canDoctorActions = identityRoles.has("super_admin") || identityRoles.has("hospital_admin")
+    || identityRoles.has("doctor") || identityRoles.has("midwife");
+  const canPharmacyWrite = canDoctorActions || identityRoles.has("pharmacist");
+  const canReadVisits = ["super_admin", "hospital_admin", "unit_manager", "roster_officer", "registrar", "records_officer", "cashier", "billing_officer", "doctor", "nurse", "midwife"]
+    .some((role) => identityRoles.has(role));
+  const canReadTasks = ["super_admin", "hospital_admin", "doctor", "nurse", "midwife"]
+    .some((role) => identityRoles.has(role));
   const [tab, setTab] = useState<"triage" | "workbench" | "formulary" | "policies">("triage");
   const [visits, setVisits] = useState<VisitRow[]>([]);
   const [units, setUnits] = useState<Unit[]>([]);
@@ -281,13 +427,13 @@ export function ClinicalPage() {
   const [soap, setSoap] = useState({ subjective: "", objective: "", assessment: "", plan: "" });
   const [encounterType, setEncounterType] = useState("CONSULTATION");
   const [diagnosisChoice, setDiagnosisChoice] = useState<SearchOption | null>(null);
-  const [diagnosisType, setDiagnosisType] = useState("PRIMARY");
+  const [diagnosisType, setDiagnosisType] = useState<DiagnosisType>("PRIMARY");
   const [orderType, setOrderType] = useState("LAB");
   const [orderPriority, setOrderPriority] = useState("ROUTINE");
   const [investigationChoice, setInvestigationChoice] = useState<SearchOption | null>(null);
   const [orderNotes, setOrderNotes] = useState("");
   const [drugChoice, setDrugChoice] = useState<SearchOption | null>(null);
-  const [rx, setRx] = useState({ dose: "", doseUnit: "mg", frequencyCode: "BD", route: "ORAL", durationDays: "5", quantity: "10", validUntil: "", instructions: "" });
+  const [rx, setRx] = useState(createDefaultPrescriptionState);
   const [disposition, setDisposition] = useState("DISCHARGED_HOME");
   const [followUpDate, setFollowUpDate] = useState("");
   const [requestedUnitId, setRequestedUnitId] = useState("");
@@ -297,10 +443,28 @@ export function ClinicalPage() {
   const [safetyAlerts, setSafetyAlerts] = useState<SafetyAlert[]>([]);
   const [safetyRequest, setSafetyRequest] = useState<PendingSafetyRequest | null>(null);
   const [busy, setBusy] = useState(false);
+  const [savingTriage, setSavingTriage] = useState(false);
+  const [savingSoapNote, setSavingSoapNote] = useState(false);
+  const [savingDiagnosis, setSavingDiagnosis] = useState(false);
+  const [updatingDiagnosisTypeId, setUpdatingDiagnosisTypeId] = useState<string | null>(null);
+  const [savingEncounterVitals, setSavingEncounterVitals] = useState(false);
+  const [savingOrder, setSavingOrder] = useState(false);
+  const [savingPrescriptionDraft, setSavingPrescriptionDraft] = useState(false);
+  const [savingDisposition, setSavingDisposition] = useState(false);
+  const [savingPolicy, setSavingPolicy] = useState(false);
   const [policyForm, setPolicyForm] = useState({ code: "", name: "", version: "1", effectiveFrom: new Date().toISOString().slice(0, 10), rules: "" });
-  const [drugSource, setDrugSource] = useState("EML");
+  const [drugSource] = useState("EML");
   const [preparedImport, setPreparedImport] = useState<PreparedImport | null>(null);
   const [interactions, setInteractions] = useState({ genericA: "", genericB: "", severity: "MODERATE", effect: "", management: "", source: "" });
+  const [removalRequest, setRemovalRequest] = useState<RemovalReasonRequest | null>(null);
+  const [removalReason, setRemovalReason] = useState("");
+  const [removingTarget, setRemovingTarget] = useState<RemovingTarget | null>(null);
+  const [investigations, setInvestigations] = useState<CatalogItem[]>([]);
+  const [procedures, setProcedures] = useState<CatalogItem[]>([]);
+  const [medicines, setMedicines] = useState<MedicineItem[]>([]);
+  const [investigationForm, setInvestigationForm] = useState({ gDrg: "", name: "", covered: false, nhisTariff: "", topup: "", selfTariff: "" });
+  const [procedureForm, setProcedureForm] = useState({ gDrg: "", name: "", covered: false, nhisTariff: "", topup: "", selfTariff: "" });
+  const [medicineForm, setMedicineForm] = useState({ code: "", name: "", strength: "", brand: "", covered: false, nhisTariff: "", topup: "", selfTariff: "" });
   const encounterRequestRef = useRef(0);
   const triageRequestRef = useRef(0);
   const selectionGenerationRef = useRef(0);
@@ -308,6 +472,24 @@ export function ClinicalPage() {
   activeVisitIdRef.current = visitId;
 
   const selectedVisit = useMemo(() => visits.find((row) => row.visit.id === visitId) ?? null, [visits, visitId]);
+  const selectedVisitBiodata = useMemo(() => {
+    if (!selectedVisit) return "";
+    const ageYears = computeAgeYears(selectedVisit.dateOfBirth);
+    return [
+      selectedVisit.sex ? selectedVisit.sex.replaceAll("_", " ") : null,
+      ageYears === null ? null : `${ageYears}y`,
+      selectedVisit.dateOfBirth ? `DOB ${selectedVisit.dateOfBirth}` : null,
+      selectedVisit.phone,
+    ].filter((value): value is string => Boolean(value)).join(" · ");
+  }, [selectedVisit]);
+  const activeDiagnoses = useMemo(
+    () => encounterData?.diagnoses.filter((row) => row.status === "ACTIVE") ?? [],
+    [encounterData],
+  );
+  const hasActivePrimaryDiagnosis = useMemo(
+    () => activeDiagnoses.some((row) => row.diagnosisType === "PRIMARY"),
+    [activeDiagnoses],
+  );
   const visitOptions = useMemo<SearchableSelectOption[]>(() => visits.map((row) => ({
     value: row.visit.id,
     label: `${row.patientName} · ${row.unitName ?? "Clinic"} · ${row.visit.visitType}`,
@@ -324,27 +506,64 @@ export function ClinicalPage() {
       setVisitId(id);
     }
   }, []);
+  useEffect(() => {
+    if (hasActivePrimaryDiagnosis && diagnosisType === "PRIMARY") {
+      setDiagnosisType("SECONDARY");
+    }
+  }, [hasActivePrimaryDiagnosis, diagnosisType]);
 
   const loadBase = useCallback(async () => {
-    try {
-      const [visitResult, refs, taskResult] = await Promise.all([
-        clinicalRequest<VisitRow[]>("visits?status=OPEN"),
-        clinicalRequest<{ units: Unit[]; ewsPolicies: EwsPolicy[] }>("clinical/references"),
-        clinicalRequest<TaskRow[]>("outpatient-tasks?status=OPEN%2CACKNOWLEDGED"),
-      ]);
-      const rows = visitResult.data;
+    const [visitResult, refsResult, taskResult, investigationResult, procedureResult, medicineResult] = await Promise.allSettled([
+      canReadVisits ? clinicalRequest<VisitRow[]>("visits?status=OPEN") : Promise.resolve({ data: [] as VisitRow[] }),
+      clinicalRequest<{ units: Unit[]; ewsPolicies: EwsPolicy[] }>("clinical/references"),
+      canReadTasks ? clinicalRequest<TaskRow[]>("outpatient-tasks?status=OPEN%2CACKNOWLEDGED") : Promise.resolve({ data: [] as TaskRow[] }),
+      clinicalRequest<CatalogItem[]>("investigations?limit=50"),
+      clinicalRequest<CatalogItem[]>("procedures?limit=50"),
+      clinicalRequest<MedicineItem[]>("medicines?limit=50"),
+    ]);
+
+    if (visitResult.status === "fulfilled") {
+      const rows = visitResult.value.data;
       setVisits(rows);
-      setUnits(refs.data.units);
-      setPolicies(refs.data.ewsPolicies);
-      setTasks(taskResult.data);
       const nextVisitId = rows.some((row) => row.visit.id === activeVisitIdRef.current)
         ? activeVisitIdRef.current
         : rows[0]?.visit.id ?? "";
       selectVisit(nextVisitId);
-    } catch (error) {
-      toast.error(errorMessage(error, "Clinical worklists could not be loaded."));
+    } else {
+      toast.error(errorMessage(visitResult.reason, "Visit worklist could not be loaded."));
     }
-  }, [selectVisit]);
+
+    if (refsResult.status === "fulfilled") {
+      setUnits(refsResult.value.data.units);
+      setPolicies(refsResult.value.data.ewsPolicies);
+    } else {
+      toast.error(errorMessage(refsResult.reason, "Clinical references could not be loaded."));
+    }
+
+    if (taskResult.status === "fulfilled") {
+      setTasks(taskResult.value.data);
+    } else if (canReadTasks) {
+      toast.error(errorMessage(taskResult.reason, "Nursing tasks could not be loaded."));
+    }
+
+    if (investigationResult.status === "fulfilled") {
+      setInvestigations(investigationResult.value.data);
+    } else {
+      toast.error(errorMessage(investigationResult.reason, "Investigations list could not be loaded."));
+    }
+
+    if (procedureResult.status === "fulfilled") {
+      setProcedures(procedureResult.value.data);
+    } else {
+      toast.error(errorMessage(procedureResult.reason, "Procedures list could not be loaded."));
+    }
+
+    if (medicineResult.status === "fulfilled") {
+      setMedicines(medicineResult.value.data);
+    } else {
+      toast.error(errorMessage(medicineResult.reason, "Medicines list could not be loaded."));
+    }
+  }, [canReadTasks, canReadVisits, selectVisit]);
 
   const loadEncounter = useCallback(async (id: string, originatingVisitId: string, selectionGeneration: number) => {
     if (originatingVisitId !== activeVisitIdRef.current ||
@@ -416,7 +635,7 @@ export function ClinicalPage() {
     setInvestigationChoice(null);
     setOrderNotes("");
     setDrugChoice(null);
-    setRx({ dose: "", doseUnit: "mg", frequencyCode: "BD", route: "ORAL", durationDays: "5", quantity: "10", validUntil: "", instructions: "" });
+    setRx(createDefaultPrescriptionState());
     setDisposition("DISCHARGED_HOME");
     setFollowUpDate("");
     setRequestedUnitId("");
@@ -451,40 +670,45 @@ export function ClinicalPage() {
   }, [visitId, loadEncounter]);
 
   const findIcdCodes = useCallback(async (term: string): Promise<SearchOption[]> => {
-    const result = await clinicalRequest<Array<{ code: string; description: string; codeSystem: "ICD-11" }>>(
-      withQuery("icd11/search", { q: term, limit: 20 }),
+    const result = await clinicalRequest<Array<{ icdCode: string; description: string }>>(
+      withQuery("icd-codes", { q: term, limit: 20 }),
     );
-    return result.data.map((row) => ({ id: row.code, label: `${row.code} · ${row.description}`, description: row.codeSystem }));
+    return result.data.map((row) => ({
+      id: row.icdCode,
+      label: `${row.icdCode} · ${row.description}`,
+      description: "ICD-11",
+      searchTerm: term,
+    }));
   }, []);
   const findDrugs = useCallback(async (term: string): Promise<SearchOption[]> => {
     const result = await clinicalRequest<Array<{
       id: string;
+      code: string;
       name: string;
-      genericName: string | null;
-      dosageForm: string | null;
-      labelerName: string | null;
-      route: string | null;
-      dose: string | null;
+      strength: string | null;
+      brand: string | null;
+      covered: boolean;
+      nhisTariff: string | null;
     }>>(
-      withQuery("medications/search", { q: term, limit: 20 }),
+      withQuery("medicines", { q: term, limit: 20 }),
     );
     return result.data.map((row) => ({
       id: row.id,
-      label: `${row.name}${row.dose ? ` · ${row.dose}` : ""}`,
-      description: [row.genericName, row.dosageForm, row.route, row.labelerName].filter(Boolean).join(" · "),
-      route: row.route,
+      label: `${row.code} · ${row.name}`,
+      description: [row.strength, row.brand, row.covered ? "Covered" : "Not covered", row.nhisTariff ? `NHIS ${row.nhisTariff}` : null].filter(Boolean).join(" · "),
     }));
   }, []);
   const findInvestigations = useCallback(async (term: string): Promise<SearchOption[]> => {
-    const result = await clinicalRequest<Array<{ id: string; name: string; category: string; aliases: string[] }>>(
-      withQuery("lab-investigations", { q: term, limit: 30 }),
+    const endpoint = orderType === "PROCEDURE" ? "procedures" : "investigations";
+    const result = await clinicalRequest<Array<{ id: string; gDrg: string; name: string; covered: boolean }>>(
+      withQuery(endpoint, { q: term, limit: 30 }),
     );
     return result.data.map((row) => ({
       id: row.id,
-      label: row.name,
-      description: row.category,
+      label: `${row.gDrg} · ${row.name}`,
+      description: row.covered ? "Covered" : "Not covered",
     }));
-  }, []);
+  }, [orderType]);
 
   const runWithSafety = async (operation: SafetyRequest) => {
     const originatingVisitId = activeVisitIdRef.current;
@@ -544,101 +768,221 @@ export function ClinicalPage() {
       selectionGeneration === selectionGenerationRef.current) setTab("workbench");
   }, "Encounter opened.");
 
-  const saveTriage = () => withBusy(async () => {
-    if (!visitId) return;
-    const result = await clinicalRequest<{ ews: { score: number; band: string }; taskId: string | null }>(`visits/${visitId}/triage`, {
-      method: "POST",
-      body: {
-        triageCategory: triage.category,
-        chiefComplaint: triage.complaint,
-        isolationRequired: triage.isolationRequired,
-        pregnant: triage.pregnant === "unknown" ? null : triage.pregnant === "yes",
-        mobility: triage.mobility,
-        notes: triage.notes || null,
-        vitals: buildVitals(),
-      },
-    });
-    toast[result.data.ews.band === "HIGH" ? "error" : "success"](
-      `Vitals recorded · EWS ${result.data.ews.score} (${result.data.ews.band})${result.data.taskId ? " · nurse task raised" : ""}`,
-    );
-    setVitals(EMPTY_VITALS);
-    await loadTriage(visitId);
-  });
+  const saveTriage = async () => {
+    setSavingTriage(true);
+    try {
+      await withBusy(async () => {
+        if (!visitId) return;
+        const result = await clinicalRequest<{ ews: { score: number; band: string }; taskId: string | null }>(`visits/${visitId}/triage`, {
+          method: "POST",
+          body: {
+            triageCategory: triage.category,
+            chiefComplaint: triage.complaint,
+            isolationRequired: triage.isolationRequired,
+            pregnant: triage.pregnant === "unknown" ? null : triage.pregnant === "yes",
+            mobility: triage.mobility,
+            notes: triage.notes || null,
+            vitals: buildVitals(),
+          },
+        });
+        toast[result.data.ews.band === "HIGH" ? "error" : "success"](
+          `Vitals recorded · EWS ${result.data.ews.score} (${result.data.ews.band})${result.data.taskId ? " · nurse task raised" : ""}`,
+        );
+        setVitals(EMPTY_VITALS);
+        await loadTriage(visitId);
+      });
+    } finally {
+      setSavingTriage(false);
+    }
+  };
 
-  const createSoapNote = () => withBusy(async () => {
+  const createSoapNote = async () => {
+    setSavingSoapNote(true);
+    try {
+      await withBusy(async () => {
+        if (!encounterId) return;
+        const body = ([
+          ["Subjective", soap.subjective],
+          ["Objective", soap.objective],
+          ["Assessment", soap.assessment],
+          ["Plan", soap.plan],
+        ] as const)
+          .filter(([, value]) => value.trim())
+          .map(([heading, value]) => `${heading}\n${value.trim()}`)
+          .join("\n\n");
+        await clinicalRequest(`encounters/${encounterId}/notes`, { method: "POST", body: { noteType: "SOAP", body } });
+        setSoap({ subjective: "", objective: "", assessment: "", plan: "" });
+      }, "SOAP note saved as a draft.");
+    } finally {
+      setSavingSoapNote(false);
+    }
+  };
+  const addDiagnosis = async () => {
+    setSavingDiagnosis(true);
+    try {
+      await withBusy(async () => {
+        if (!encounterId || !diagnosisChoice) return;
+        await clinicalRequest(`encounters/${encounterId}/diagnoses`, {
+          method: "POST",
+          body: {
+            icd10Code: diagnosisChoice.id,
+            icd11SearchTerm: diagnosisChoice.searchTerm,
+            codeSystem: "ICD-11",
+            diagnosisType: hasActivePrimaryDiagnosis && diagnosisType === "PRIMARY" ? "SECONDARY" : diagnosisType,
+            certainty: "PROVISIONAL",
+            isNewCase: true,
+          },
+        });
+        setDiagnosisChoice(null);
+      }, "Diagnosis added.");
+    } finally {
+      setSavingDiagnosis(false);
+    }
+  };
+  const updateDiagnosisType = (diagnosisId: string, nextType: DiagnosisType) => withBusy(async () => {
     if (!encounterId) return;
-    const body = ([
-      ["Subjective", soap.subjective],
-      ["Objective", soap.objective],
-      ["Assessment", soap.assessment],
-      ["Plan", soap.plan],
-    ] as const)
-      .filter(([, value]) => value.trim())
-      .map(([heading, value]) => `${heading}\n${value.trim()}`)
-      .join("\n\n");
-    await clinicalRequest(`encounters/${encounterId}/notes`, { method: "POST", body: { noteType: "SOAP", body } });
-    setSoap({ subjective: "", objective: "", assessment: "", plan: "" });
-  }, "SOAP note saved as a draft.");
-  const addDiagnosis = () => withBusy(async () => {
-    if (!encounterId || !diagnosisChoice) return;
-    await clinicalRequest(`encounters/${encounterId}/diagnoses`, {
-      method: "POST",
-      body: { icd10Code: diagnosisChoice.id, codeSystem: "ICD-11", diagnosisType, certainty: "PROVISIONAL", isNewCase: true },
-    });
-    setDiagnosisChoice(null);
-  }, "Diagnosis added.");
-  const saveEncounterVitals = () => withBusy(async () => {
-    if (!encounterId) return;
-    const result = await clinicalRequest<{ ews: { score: number; band: string }; taskId: string | null }>(`encounters/${encounterId}/vitals`, {
-      method: "POST", body: buildVitals(),
-    });
-    toast[result.data.ews.band === "HIGH" ? "error" : "success"](
-      `Vitals recorded · EWS ${result.data.ews.score} (${result.data.ews.band})${result.data.taskId ? " · nurse task raised" : ""}`,
-    );
-    setVitals(EMPTY_VITALS);
-  });
+    const currentType = encounterData?.diagnoses.find((row) => row.id === diagnosisId)?.diagnosisType;
+    if (currentType === nextType) return;
+    setUpdatingDiagnosisTypeId(diagnosisId);
+    try {
+      await clinicalRequest(`encounters/${encounterId}/diagnoses/${diagnosisId}`, {
+        method: "PATCH",
+        body: { diagnosisType: nextType },
+      });
+    } finally {
+      setUpdatingDiagnosisTypeId((current) => (current === diagnosisId ? null : current));
+    }
+  }, "Diagnosis type updated.");
+  const saveEncounterVitals = async () => {
+    setSavingEncounterVitals(true);
+    try {
+      await withBusy(async () => {
+        if (!encounterId) return;
+        const result = await clinicalRequest<{ ews: { score: number; band: string }; taskId: string | null }>(`encounters/${encounterId}/vitals`, {
+          method: "POST", body: buildVitals(),
+        });
+        toast[result.data.ews.band === "HIGH" ? "error" : "success"](
+          `Vitals recorded · EWS ${result.data.ews.score} (${result.data.ews.band})${result.data.taskId ? " · nurse task raised" : ""}`,
+        );
+        setVitals(EMPTY_VITALS);
+      });
+    } finally {
+      setSavingEncounterVitals(false);
+    }
+  };
   const createOrder = (overrides: SafetyOverride[]) => withBusy(async () => {
-    if (!encounterId) return;
-    await clinicalRequest(`encounters/${encounterId}/orders`, {
-      method: "POST",
-      body: {
-        orderType,
-        priority: orderPriority,
-        serviceItemId: null,
-        clinicalIndication: investigationChoice?.label ?? null,
-        notes: orderNotes || null,
-        overrides,
-      },
-    });
-    setOrderNotes("");
-    setInvestigationChoice(null);
+    setSavingOrder(true);
+    try {
+      if (!encounterId) return;
+      if ((orderType === "LAB" || orderType === "PROCEDURE") && !investigationChoice) {
+        throw new Error(`Select a ${orderType === "LAB" ? "lab investigation" : "procedure"} from the configured list.`);
+      }
+      await clinicalRequest(`encounters/${encounterId}/orders`, {
+        method: "POST",
+        body: {
+          orderType,
+          priority: orderPriority,
+          serviceItemId: null,
+          clinicalIndication: investigationChoice?.label ?? null,
+          notes: orderNotes || null,
+          overrides,
+        },
+      });
+      setOrderNotes("");
+      setInvestigationChoice(null);
+    } finally {
+      setSavingOrder(false);
+    }
   }, "Clinical order placed.", true);
   const createPrescription = (overrides: SafetyOverride[]) => withBusy(async () => {
-    if (!encounterId || !drugChoice) return;
-    await clinicalRequest(`encounters/${encounterId}/prescriptions`, {
-      method: "POST",
-      body: {
-        items: [{
-          drugId: drugChoice.id,
-          dose: Number(rx.dose),
-          doseUnit: rx.doseUnit,
-          frequencyCode: rx.frequencyCode,
-          route: rx.route,
-          durationDays: Number(rx.durationDays),
-          quantityPrescribed: Number(rx.quantity),
-          instructions: rx.instructions || null,
-          isPrn: rx.frequencyCode === "PRN",
-          prnReason: rx.frequencyCode === "PRN" ? rx.instructions : null,
-        }],
-        validUntil: rx.validUntil,
-        overrides,
-      },
-    });
-    setDrugChoice(null);
+    setSavingPrescriptionDraft(true);
+    try {
+      if (!encounterId || !drugChoice) return;
+      const validUntil = computePrescriptionExpiry(rx.durationDays);
+      if (!validUntil) throw new Error("Provide a valid prescription duration in days.");
+      if (validUntil !== rx.validUntil) {
+        setRx((current) => ({ ...current, validUntil }));
+      }
+      await clinicalRequest(`encounters/${encounterId}/prescriptions`, {
+        method: "POST",
+        body: {
+          items: [{
+            drugId: drugChoice.id,
+            dose: Number(rx.dose),
+            doseUnit: rx.doseUnit,
+            frequencyCode: rx.frequencyCode,
+            route: rx.route,
+            durationDays: Number(rx.durationDays),
+            quantityPrescribed: Number(rx.quantity),
+            instructions: rx.instructions || null,
+            isPrn: rx.frequencyCode === "PRN",
+            prnReason: rx.frequencyCode === "PRN" ? rx.instructions : null,
+          }],
+          validUntil,
+          overrides,
+        },
+      });
+      setDrugChoice(null);
+    } finally {
+      setSavingPrescriptionDraft(false);
+    }
   }, "Prescription saved as a draft.", true);
   const issuePrescription = (id: string) => withBusy(async () => {
     await clinicalRequest(`prescriptions/${id}/issue`, { method: "POST", body: {} });
   }, "Prescription issued.");
+  const removeDiagnosis = (diagnosisId: string) => withBusy(async () => {
+    if (!encounterId) return;
+    setRemovingTarget({ entity: "diagnosis", id: diagnosisId });
+    try {
+      await clinicalRequest(`encounters/${encounterId}/diagnoses/${diagnosisId}`, { method: "DELETE" });
+    } finally {
+      setRemovingTarget((current) =>
+        current?.entity === "diagnosis" && current.id === diagnosisId ? null : current,
+      );
+    }
+  }, "Diagnosis removed.");
+  const openOrderRemovalDialog = (orderId: string) => {
+    setRemovalReason("");
+    setRemovalRequest({
+      id: orderId,
+      entityLabel: "order",
+      endpoint: `orders/${orderId}/cancel`,
+      successMessage: "Order removed.",
+    });
+  };
+  const openPrescriptionRemovalDialog = (prescriptionId: string) => {
+    setRemovalReason("");
+    setRemovalRequest({
+      id: prescriptionId,
+      entityLabel: "prescription",
+      endpoint: `prescriptions/${prescriptionId}/cancel`,
+      successMessage: "Prescription removed.",
+    });
+  };
+  const closeRemovalDialog = () => {
+    setRemovalRequest(null);
+    setRemovalReason("");
+  };
+  const confirmRemovalWithReason = () => {
+    const request = removalRequest;
+    if (!request) return;
+    const reason = removalReason.trim();
+    if (reason.length < 3) {
+      toast.error("Provide at least 3 characters for the removal reason.");
+      return;
+    }
+    void withBusy(async () => {
+      setRemovingTarget({ entity: request.entityLabel, id: request.id });
+      try {
+        await clinicalRequest(request.endpoint, { method: "POST", body: { reason } });
+        closeRemovalDialog();
+      } finally {
+        setRemovingTarget((current) =>
+          current?.entity === request.entityLabel && current.id === request.id ? null : current,
+        );
+      }
+    }, request.successMessage);
+  };
   const signEncounter = () => withBusy(async () => {
     if (!encounterId) return;
     await clinicalRequest(`encounters/${encounterId}/sign`, { method: "POST", body: {} });
@@ -658,54 +1002,99 @@ export function ClinicalPage() {
     ]);
     return result.data.id;
   };
-  const saveDisposition = () => withBusy(async () => {
-    if (!encounterId) return;
-    let referralId: string | null = null;
-    if (disposition === "REFERRED_OUT") referralId = await createReferral();
-    await clinicalRequest(`encounters/${encounterId}/disposition`, {
-      method: "POST",
-      body: {
-        disposition,
-        followUpDate: disposition === "FOLLOW_UP" ? followUpDate : null,
-        requestedUnitId: disposition === "ADMITTED" ? requestedUnitId || null : null,
-        clinicalSummary: clinicalSummary || null,
-        referralId,
-      },
-    });
-  }, "Disposition saved.");
+  const saveDisposition = async () => {
+    setSavingDisposition(true);
+    try {
+      await withBusy(async () => {
+        if (!encounterId) return;
+        let referralId: string | null = null;
+        if (disposition === "REFERRED_OUT") referralId = await createReferral();
+        await clinicalRequest(`encounters/${encounterId}/disposition`, {
+          method: "POST",
+          body: {
+            disposition,
+            followUpDate: disposition === "FOLLOW_UP" ? followUpDate : null,
+            requestedUnitId: disposition === "ADMITTED" ? requestedUnitId || null : null,
+            clinicalSummary: clinicalSummary || null,
+            referralId,
+          },
+        });
+      }, "Disposition saved.");
+    } finally {
+      setSavingDisposition(false);
+    }
+  };
   const issueCertificate = () => withBusy(async () => {
     if (!encounterId) return;
-    const result = await clinicalRequest<{ certificateNo: string; verificationCode: string; certType: string; fromDate: string; toDate: string | null; remarks: string | null }>(
-      `encounters/${encounterId}/medical-certificates`, { method: "POST", body: certificate },
-    );
-    printDocument("Medical certificate", [
-      ["Patient", selectedVisit?.patientName],
-      ["Certificate type", result.data.certType.replaceAll("_", " ")],
-      ["From", result.data.fromDate],
-      ["To", result.data.toDate],
-      ["Remarks", result.data.remarks],
-      ["Certificate number", result.data.certificateNo],
-      ["Verification code", result.data.verificationCode],
-    ]);
+    const printWindow = window.open("", "_blank");
+    if (!printWindow) {
+      toast.error("Allow pop-ups to print this medical certificate.");
+      return;
+    }
+    printWindow.opener = null;
+    try {
+      const [result, facility, me] = await Promise.all([
+        clinicalRequest<{ certificateNo: string; verificationCode: string; certType: string; fromDate: string; toDate: string | null; remarks: string | null; issuedAt?: string | null }>(
+        `encounters/${encounterId}/medical-certificates`, { method: "POST", body: certificate },
+        ),
+        clinicalRequest<SetupRecord>("facility").then((response) => response.data).catch(() => null),
+        fetchMe().catch(() => null),
+      ]);
+      const linkedStaff = me?.staff ?? null;
+      const issuerFullName = linkedStaff
+        ? `${linkedStaff.firstName} ${linkedStaff.lastName}`.trim()
+        : identity?.fullName?.trim()
+        || [identity?.firstName, identity?.lastName].filter(Boolean).join(" ").trim()
+        || "Clinical staff";
+      const issuerRole = linkedStaff?.jobRoleName ?? linkedStaff?.position ?? null;
+      printMedicalCertificateDocument({
+        patientName: selectedVisit?.patientName,
+        certificateType: result.data.certType.replaceAll("_", " "),
+        fromDate: result.data.fromDate,
+        toDate: result.data.toDate,
+        remarks: result.data.remarks,
+        certificateNo: result.data.certificateNo,
+        verificationCode: result.data.verificationCode,
+        issuedAt: result.data.issuedAt ?? null,
+        facility,
+        issuer: {
+          fullName: issuerFullName,
+          email: linkedStaff?.email ?? identity?.email ?? null,
+          role: issuerRole,
+          rank: linkedStaff?.position ?? null,
+          phone: linkedStaff?.phone ?? null,
+        },
+      }, printWindow);
+    } catch (error) {
+      printWindow.close();
+      throw error;
+    }
   }, "Medical certificate issued.");
 
   const updateTask = (id: string, action: "acknowledge" | "resolve") => withBusy(async () => {
     await clinicalRequest(`outpatient-tasks/${id}/${action}`, { method: "POST", body: {} });
   }, action === "acknowledge" ? "Nursing task acknowledged." : "Nursing task resolved.");
 
-  const savePolicy = () => withBusy(async () => {
-    let rules: unknown;
+  const savePolicy = async () => {
+    setSavingPolicy(true);
     try {
-      rules = JSON.parse(policyForm.rules) as unknown;
-    } catch {
-      throw new Error("Policy rules must be valid JSON.");
+      await withBusy(async () => {
+        let rules: unknown;
+        try {
+          rules = JSON.parse(policyForm.rules) as unknown;
+        } catch {
+          throw new Error("Policy rules must be valid JSON.");
+        }
+        await clinicalRequest("ews-policies", {
+          method: "POST",
+          body: { ...policyForm, version: Number(policyForm.version), effectiveTo: null, active: true, rules },
+        });
+        setPolicyForm({ ...policyForm, code: "", name: "", rules: "" });
+      }, "EWS policy version added.");
+    } finally {
+      setSavingPolicy(false);
     }
-    await clinicalRequest("ews-policies", {
-      method: "POST",
-      body: { ...policyForm, version: Number(policyForm.version), effectiveTo: null, active: true, rules },
-    });
-    setPolicyForm({ ...policyForm, code: "", name: "", rules: "" });
-  }, "EWS policy version added.");
+  };
   const setPolicyActive = (policy: EwsPolicy) => withBusy(async () => {
     await clinicalRequest(`ews-policies/${policy.id}`, { method: "PATCH", body: { active: !policy.active } });
   }, policy.active ? "EWS policy deactivated." : "EWS policy activated.");
@@ -770,6 +1159,50 @@ export function ClinicalPage() {
       toast.error(errorMessage(error, "The reference import failed."));
     } finally { setBusy(false); }
   };
+  const saveInvestigation = () => withBusy(async () => {
+    await clinicalRequest("investigations", {
+      method: "POST",
+      body: {
+        ...investigationForm,
+        nhisTariff: investigationForm.nhisTariff ? Number(investigationForm.nhisTariff) : null,
+        topup: investigationForm.topup ? Number(investigationForm.topup) : null,
+        selfTariff: investigationForm.selfTariff ? Number(investigationForm.selfTariff) : null,
+      },
+    });
+    setInvestigationForm({ gDrg: "", name: "", covered: false, nhisTariff: "", topup: "", selfTariff: "" });
+    const { data } = await clinicalRequest<CatalogItem[]>("investigations?limit=50");
+    setInvestigations(data);
+  }, "Investigation added.");
+  const saveProcedure = () => withBusy(async () => {
+    await clinicalRequest("procedures", {
+      method: "POST",
+      body: {
+        ...procedureForm,
+        nhisTariff: procedureForm.nhisTariff ? Number(procedureForm.nhisTariff) : null,
+        topup: procedureForm.topup ? Number(procedureForm.topup) : null,
+        selfTariff: procedureForm.selfTariff ? Number(procedureForm.selfTariff) : null,
+      },
+    });
+    setProcedureForm({ gDrg: "", name: "", covered: false, nhisTariff: "", topup: "", selfTariff: "" });
+    const { data } = await clinicalRequest<CatalogItem[]>("procedures?limit=50");
+    setProcedures(data);
+  }, "Procedure added.");
+  const saveMedicine = () => withBusy(async () => {
+    await clinicalRequest("medicines", {
+      method: "POST",
+      body: {
+        ...medicineForm,
+        strength: medicineForm.strength || null,
+        brand: medicineForm.brand || null,
+        nhisTariff: medicineForm.nhisTariff ? Number(medicineForm.nhisTariff) : null,
+        topup: medicineForm.topup ? Number(medicineForm.topup) : null,
+        selfTariff: medicineForm.selfTariff ? Number(medicineForm.selfTariff) : null,
+      },
+    });
+    setMedicineForm({ code: "", name: "", strength: "", brand: "", covered: false, nhisTariff: "", topup: "", selfTariff: "" });
+    const { data } = await clinicalRequest<MedicineItem[]>("medicines?limit=50");
+    setMedicines(data);
+  }, "Medicine added.");
   const saveInteraction = () => withBusy(async () => {
     await clinicalRequest("drug-interactions", { method: "POST", body: interactions });
     setInteractions({ genericA: "", genericB: "", severity: "MODERATE", effect: "", management: "", source: "" });
@@ -861,7 +1294,9 @@ export function ClinicalPage() {
                 </div>
               </div>
               <div className="space-y-2"><Label>Triage notes</Label><Textarea value={triage.notes} onChange={(event) => setTriage({ ...triage, notes: event.target.value })} rows={2} /></div>
-              <Button disabled={busy || !visitId || !triage.complaint.trim()} onClick={() => void saveTriage()}>Save triage & calculate EWS</Button>
+              <Button disabled={busy || !visitId || !triage.complaint.trim()} onClick={() => void saveTriage()}>
+                {savingTriage ? <span className="inline-flex items-center gap-2"><PageLoader inline />Saving triage...</span> : "Save triage & calculate EWS"}
+              </Button>
               {policies.length === 0 ? <p className="text-sm text-destructive">No EWS policy is configured. An administrator must load a clinically approved policy before saving vitals.</p> : null}
             </CardContent>
           </Card>
@@ -926,17 +1361,18 @@ export function ClinicalPage() {
             <div className="max-w-sm space-y-2"><Label>Encounter type</Label>
               <Select value={encounterType} onValueChange={setEncounterType}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{encounterTypes.map((item) => <SelectItem key={item} value={item}>{item.replaceAll("_", " ")}</SelectItem>)}</SelectContent></Select>
             </div>
-            <Button disabled={busy || !visitId} onClick={() => void startEncounter()}>Open encounter</Button>
+            <Button disabled={busy || !visitId} className="cursor-pointer" onClick={() => void startEncounter()}>Open encounter</Button>
           </CardContent></Card>
         ) : (
           <div className="space-y-6">
             <Card><CardHeader><CardTitle className="flex flex-wrap items-center justify-between gap-2">
               <span>{selectedVisit?.patientName} · {encounterData.status}</span>
               <div className="flex gap-2"><Badge variant={encounterData.status === "SIGNED" ? "default" : "secondary"}>{encounterData.status}</Badge>
-                {encounterData.status === "OPEN" ? <Button size="sm" disabled={busy} onClick={() => void signEncounter()}>Sign encounter</Button> : null}
+                {encounterData.status === "OPEN" ? <Button size="sm" disabled={busy} className="cursor-pointer" onClick={() => void signEncounter()}>Sign encounter</Button> : null}
               </div>
             </CardTitle></CardHeader><CardContent className="text-sm text-muted-foreground">
               {encounterData.chiefComplaint || selectedVisit?.unitName || "Outpatient encounter"} · {selectedVisit?.visit.visitType} · {selectedVisit?.visit.payerType}
+              {selectedVisitBiodata ? <p className="mt-1">{selectedVisitBiodata}</p> : null}
             </CardContent></Card>
 
             {encounterData.status === "OPEN" ? <div className="grid gap-6 xl:grid-cols-2">
@@ -953,16 +1389,48 @@ export function ClinicalPage() {
                 <div className="space-y-2"><Label htmlFor="soap-plan">Plan</Label>
                   <Textarea id="soap-plan" value={soap.plan} onChange={(event) => setSoap({ ...soap, plan: event.target.value })} rows={3} />
                 </div>
-                <Button disabled={busy || !Object.values(soap).some((value) => value.trim())} onClick={() => void createSoapNote()}>Save draft note</Button>
+                <Button disabled={busy || !Object.values(soap).some((value) => value.trim())}  className="cursor-pointer" onClick={() => void createSoapNote()}>
+                  {savingSoapNote ? <span className="inline-flex items-center gap-2"><PageLoader inline />Saving note...</span> : "Save draft note"}
+                </Button>
               </CardContent></Card>
 
               <Card><CardHeader><CardTitle>Diagnosis · ICD-11</CardTitle></CardHeader><CardContent className="space-y-4">
                 <AsyncClinicalPicker value={diagnosisChoice} onChange={setDiagnosisChoice} placeholder="Search diagnosis" searchPlaceholder="Search code or diagnosis" search={findIcdCodes} />
-                <div className="flex gap-3"><Select value={diagnosisType} onValueChange={setDiagnosisType}><SelectTrigger className="max-w-48"><SelectValue /></SelectTrigger><SelectContent>{["PRIMARY", "SECONDARY", "DIFFERENTIAL"].map((item) => <SelectItem key={item} value={item}>{item}</SelectItem>)}</SelectContent></Select>
-                  <Button disabled={busy || !diagnosisChoice} onClick={() => void addDiagnosis()}>Add diagnosis</Button>
+                <div className="flex gap-3"><Select value={diagnosisType} onValueChange={(value) => setDiagnosisType(value as DiagnosisType)} disabled={!canDoctorActions}><SelectTrigger className="max-w-48"><SelectValue /></SelectTrigger><SelectContent>{diagnosisTypeOptions.map((item) => <SelectItem key={item} value={item} disabled={item === "PRIMARY" && hasActivePrimaryDiagnosis}>{item}</SelectItem>)}</SelectContent></Select>
+                  <Button disabled={busy || !canDoctorActions || !diagnosisChoice} className="cursor-pointer" onClick={() => void addDiagnosis()}>
+                    {savingDiagnosis ? <span className="inline-flex items-center gap-2"><PageLoader inline />Saving diagnosis...</span> : "Add diagnosis"}
+                  </Button>
                 </div>
-                <ul className="space-y-1 text-sm">{encounterData.diagnoses.filter((row) => row.status === "ACTIVE").map((row) =>
-                  <li key={row.id}><Badge variant="outline">{row.diagnosisType}</Badge> <Badge variant="secondary">{row.codeSystem}</Badge> {row.icd10Code} · {row.description}</li>)}</ul>
+                <ul className="space-y-2 text-sm">{activeDiagnoses.map((row) =>
+                  <li key={row.id} className="flex items-start justify-between gap-2 rounded border p-2">
+                    <span><Badge variant="outline">{row.diagnosisType}</Badge> <Badge variant="secondary">{row.codeSystem}</Badge> {row.icd10Code} · {row.description}</span>
+                    {canDoctorActions ? <div className="flex items-center gap-2">
+                      <Select
+                        value={row.diagnosisType}
+                        onValueChange={(value) => void updateDiagnosisType(row.id, value as DiagnosisType)}
+                        disabled={busy || updatingDiagnosisTypeId === row.id || (removingTarget?.entity === "diagnosis" && removingTarget.id === row.id)}
+                      >
+                        <SelectTrigger className="h-8 w-40">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {diagnosisTypeOptions.map((item) => <SelectItem key={item} value={item}>{item}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={busy || updatingDiagnosisTypeId === row.id || (removingTarget?.entity === "diagnosis" && removingTarget.id === row.id)}
+                        className="cursor-pointer"
+                        onClick={() => void removeDiagnosis(row.id)}
+                      >
+                        <Trash2 className="mr-1 size-4" />
+                        {removingTarget?.entity === "diagnosis" && removingTarget.id === row.id
+                          ? <span className="inline-flex items-center gap-2"><PageLoader inline />Removing...</span>
+                          : "Remove"}
+                      </Button>
+                    </div> : null}
+                  </li>)}</ul>
               </CardContent></Card>
 
               <Card><CardHeader><CardTitle>Vitals</CardTitle></CardHeader><CardContent className="space-y-4">
@@ -996,7 +1464,9 @@ export function ClinicalPage() {
                   ] as const).map(([key, label]) => <div className="space-y-1" key={key}><Label>{label}</Label>
                     <Input type="number" step="any" value={vitals[key]} onChange={(event) => setVitals({ ...vitals, [key]: event.target.value })} /></div>)}
                 </div>
-                <Button variant="outline" disabled={busy} onClick={() => void saveEncounterVitals()}>Record vitals & calculate EWS</Button>
+                <Button variant="outline" disabled={busy} className="cursor-pointer" onClick={() => void saveEncounterVitals()}>
+                  {savingEncounterVitals ? <span className="inline-flex items-center gap-2"><PageLoader inline />Saving vitals...</span> : "Record vitals & calculate EWS"}
+                </Button>
                 <div className="space-y-2">{encounterData.vitals.map((row) => <p key={row.id} className="text-sm">
                   {new Date(row.recordedAt).toLocaleString()} · EWS {row.ewsScore ?? "—"} <Badge variant={row.ewsBand === "HIGH" ? "destructive" : "secondary"}>{row.ewsBand ?? "—"}</Badge>
                   {row.pulseBpm ? ` · Pulse ${row.pulseBpm}` : ""}{row.temperatureC ? ` · Temp ${row.temperatureC}°C` : ""}{row.spo2 ? ` · SpO₂ ${row.spo2}%` : ""}
@@ -1005,39 +1475,81 @@ export function ClinicalPage() {
 
               <Card><CardHeader><CardTitle>Orders</CardTitle></CardHeader><CardContent className="space-y-4">
                 <div className="grid gap-3 sm:grid-cols-2">
-                  <div className="space-y-2"><Label>Order type</Label><Select value={orderType} onValueChange={setOrderType}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{["LAB", "IMAGING", "PROCEDURE", "NURSING", "CONSULT_REQUEST", "DIET"].map((item) => <SelectItem key={item} value={item}>{item.replaceAll("_", " ")}</SelectItem>)}</SelectContent></Select></div>
+                  <div className="space-y-2"><Label>Order type</Label><Select value={orderType} onValueChange={(value) => {
+                    setOrderType(value);
+                    setInvestigationChoice(null);
+                  }}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{["LAB", "IMAGING", "PROCEDURE", "NURSING", "CONSULT_REQUEST", "DIET"].map((item) => <SelectItem key={item} value={item}>{item.replaceAll("_", " ")}</SelectItem>)}</SelectContent></Select></div>
                   <div className="space-y-2"><Label>Priority</Label><Select value={orderPriority} onValueChange={setOrderPriority}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{["ROUTINE", "URGENT", "STAT"].map((item) => <SelectItem key={item} value={item}>{item}</SelectItem>)}</SelectContent></Select></div>
                 </div>
-                <AsyncClinicalPicker value={investigationChoice} onChange={setInvestigationChoice} placeholder="Search investigations or procedures (optional)" searchPlaceholder="Search lab investigations" search={findInvestigations} />
+                <AsyncClinicalPicker value={investigationChoice} onChange={setInvestigationChoice} placeholder={orderType === "PROCEDURE" ? "Search procedures" : "Search investigations"} searchPlaceholder={orderType === "PROCEDURE" ? "Search procedures by G-DRG or name" : "Search investigations by G-DRG or name"} search={findInvestigations} />
                 <Textarea value={orderNotes} onChange={(event) => setOrderNotes(event.target.value)} rows={2} placeholder="Clinical indication / notes" />
-                <Button disabled={busy} onClick={() => void runWithSafety(createOrder).catch((error: unknown) => toast.error(errorMessage(error, "Order could not be placed.")))}>Place order</Button>
-                <ul className="space-y-1 text-sm">{encounterData.orders.map((order) => <li key={order.id}>
-                  {order.orderType}{order.clinicalIndication ? ` · ${order.clinicalIndication}` : ""} · {order.priority} · {order.status}
-                  {order.paymentRequired && !order.paymentClearedAt ? <Badge variant="destructive" className="ml-2">Awaiting payment</Badge> : null}
+                <Button disabled={busy} className="cursor-pointer" onClick={() => void runWithSafety(createOrder).catch((error: unknown) => toast.error(errorMessage(error, "Order could not be placed.")))}>
+                  {savingOrder ? <span className="inline-flex items-center gap-2"><PageLoader inline />Saving order...</span> : "Place order"}
+                </Button>
+                <ul className="space-y-2 text-sm">{encounterData.orders.map((order) => <li key={order.id} className="flex items-start justify-between gap-2 rounded border p-2">
+                  <span>
+                    {order.orderType}{order.clinicalIndication ? ` · ${order.clinicalIndication}` : ""} · {order.priority} · {order.status}
+                    {order.paymentRequired && !order.paymentClearedAt ? <Badge variant="destructive" className="ml-2">Awaiting payment</Badge> : null}
+                  </span>
+                  {canDoctorActions && order.status === "ORDERED" ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy || (removingTarget?.entity === "order" && removingTarget.id === order.id)}
+                      className="cursor-pointer"
+                      onClick={() => openOrderRemovalDialog(order.id)}
+                    >
+                      <Trash2 className="mr-1 size-4" />
+                      {removingTarget?.entity === "order" && removingTarget.id === order.id
+                        ? <span className="inline-flex items-center gap-2"><PageLoader inline />Removing...</span>
+                        : "Remove"}
+                    </Button>
+                  ) : null}
                 </li>)}</ul>
               </CardContent></Card>
 
               <Card><CardHeader><CardTitle>Prescription</CardTitle></CardHeader><CardContent className="space-y-4">
                 <AsyncClinicalPicker value={drugChoice} onChange={(choice) => {
                   setDrugChoice(choice);
-                  setRx((current) => ({ ...current, route: choice?.route ?? "" }));
-                }} placeholder="Search FDA medications" searchPlaceholder="Search generic, brand or strength" search={findDrugs} />
-                <p className="text-sm text-muted-foreground">Only OpenFDA products matching an active local drug record are selectable.</p>
+                  setRx((current) => ({ ...current, route: choice?.route ?? current.route }));
+                }} placeholder="Search medicines" searchPlaceholder="Search medicine code, name or brand" search={findDrugs} />
+                <p className="text-sm text-muted-foreground">Prescription selections are loaded from the configured medicines list.</p>
                 <div className="grid gap-3 sm:grid-cols-2">
                   <div className="space-y-1"><Label>Dose</Label><Input type="number" step="any" value={rx.dose} onChange={(event) => setRx({ ...rx, dose: event.target.value })} /></div>
                   <div className="space-y-1"><Label>Dose unit</Label><Input value={rx.doseUnit} onChange={(event) => setRx({ ...rx, doseUnit: event.target.value })} /></div>
                   <div className="space-y-1"><Label>Frequency</Label><Select value={rx.frequencyCode} onValueChange={(frequencyCode) => setRx({ ...rx, frequencyCode })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{medicationFrequencies.map((item) => <SelectItem key={item} value={item}>{item}</SelectItem>)}</SelectContent></Select></div>
                   <div className="space-y-1"><Label>Route</Label><Input value={rx.route} onChange={(event) => setRx({ ...rx, route: event.target.value })} placeholder="Enter route" /></div>
-                  <div className="space-y-1"><Label>Duration (days)</Label><Input type="number" min="1" value={rx.durationDays} onChange={(event) => setRx({ ...rx, durationDays: event.target.value })} /></div>
+                  <div className="space-y-1"><Label>Duration (days)</Label><Input type="number" min="1" value={rx.durationDays} onChange={(event) => setRx((current) => {
+                    const durationDays = event.target.value;
+                    return { ...current, durationDays, validUntil: computePrescriptionExpiry(durationDays) };
+                  })} /></div>
                   <div className="space-y-1"><Label>Quantity</Label><Input type="number" min="0.001" step="any" value={rx.quantity} onChange={(event) => setRx({ ...rx, quantity: event.target.value })} /></div>
-                  <div className="space-y-1"><Label>Prescription expiry</Label><Input type="date" value={rx.validUntil} onChange={(event) => setRx({ ...rx, validUntil: event.target.value })} /></div>
+                  <div className="space-y-1"><Label>Prescription expiry</Label><Input type="date" value={rx.validUntil} readOnly /></div>
                 </div>
                 <Input aria-label="Prescription instructions" value={rx.instructions} onChange={(event) => setRx({ ...rx, instructions: event.target.value })} placeholder="Patient instructions / PRN reason" />
-                <Button disabled={busy || !drugChoice || !rx.dose || !rx.doseUnit || !rx.route || !rx.quantity || !rx.validUntil} onClick={() => void runWithSafety(createPrescription).catch((error: unknown) => toast.error(errorMessage(error, "Prescription could not be saved.")))}>Create prescription draft</Button>
+                <Button disabled={busy || !drugChoice || !rx.dose || !rx.doseUnit || !rx.route || !rx.quantity || !rx.validUntil} className="cursor-pointer" onClick={() => void runWithSafety(createPrescription).catch((error: unknown) => toast.error(errorMessage(error, "Prescription could not be saved.")))}>
+                  {savingPrescriptionDraft ? <span className="inline-flex items-center gap-2"><PageLoader inline />Saving prescription...</span> : "Create prescription draft"}
+                </Button>
                 <div className="space-y-2">{encounterData.prescriptions.map((record) => <div key={record.id} className="rounded border p-3 text-sm">
                   <div className="flex justify-between gap-2"><strong>{record.status}</strong><span>{record.validUntil ?? "No expiry date"}</span></div>
                   <p>{record.items.length} medication item(s)</p>
-                  {record.status === "DRAFT" ? <Button size="sm" disabled={busy} onClick={() => void issuePrescription(record.id)}>Issue prescription</Button> : null}
+                  <div className="flex gap-2">
+                    {record.status === "DRAFT" ? <Button size="sm" disabled={busy} className="cursor-pointer" onClick={() => void issuePrescription(record.id)}>Issue prescription</Button> : null}
+                    {canPharmacyWrite && ["DRAFT", "ISSUED", "PARTIALLY_DISPENSED"].includes(record.status) ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={busy || (removingTarget?.entity === "prescription" && removingTarget.id === record.id)}
+                        className="cursor-pointer"
+                        onClick={() => openPrescriptionRemovalDialog(record.id)}
+                      >
+                        <Trash2 className="mr-1 size-4" />
+                        {removingTarget?.entity === "prescription" && removingTarget.id === record.id
+                          ? <span className="inline-flex items-center gap-2"><PageLoader inline />Removing...</span>
+                          : "Remove"}
+                      </Button>
+                    ) : null}
+                  </div>
                 </div>)}</div>
               </CardContent></Card>
 
@@ -1051,14 +1563,16 @@ export function ClinicalPage() {
                   <Select value={referral.urgency} onValueChange={(urgency) => setReferral({ ...referral, urgency })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{["ROUTINE", "URGENT", "EMERGENCY"].map((item) => <SelectItem key={item} value={item}>{item}</SelectItem>)}</SelectContent></Select>
                   <Textarea value={referral.reason} onChange={(event) => setReferral({ ...referral, reason: event.target.value })} placeholder="Referral reason" />
                 </div> : null}
-                <Button disabled={busy || (disposition === "FOLLOW_UP" && !followUpDate) || (disposition === "ADMITTED" && !requestedUnitId) || (disposition === "REFERRED_OUT" && !referral.reason.trim())} onClick={() => void saveDisposition()}>Save disposition</Button>
+                <Button disabled={busy || (disposition === "FOLLOW_UP" && !followUpDate) || (disposition === "ADMITTED" && !requestedUnitId) || (disposition === "REFERRED_OUT" && !referral.reason.trim())} className="cursor-pointer" onClick={() => void saveDisposition()}>
+                  {savingDisposition ? <span className="inline-flex items-center gap-2"><PageLoader inline />Saving disposition...</span> : "Save disposition"}
+                </Button>
               </CardContent></Card>
 
               <Card><CardHeader><CardTitle>Medical certificate</CardTitle></CardHeader><CardContent className="space-y-4">
                 <Select value={certificate.certType} onValueChange={(certType) => setCertificate({ ...certificate, certType })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{["SICK_LEAVE", "FITNESS", "ATTENDANCE", "MATERNITY"].map((item) => <SelectItem key={item} value={item}>{item.replaceAll("_", " ")}</SelectItem>)}</SelectContent></Select>
                 <div className="grid gap-3 sm:grid-cols-2"><div className="space-y-1"><Label>From</Label><Input type="date" value={certificate.fromDate} onChange={(event) => setCertificate({ ...certificate, fromDate: event.target.value })} /></div><div className="space-y-1"><Label>To</Label><Input type="date" value={certificate.toDate} onChange={(event) => setCertificate({ ...certificate, toDate: event.target.value })} /></div></div>
                 <Textarea value={certificate.remarks} onChange={(event) => setCertificate({ ...certificate, remarks: event.target.value })} placeholder="Certificate remarks" />
-                <Button variant="outline" disabled={busy} onClick={() => void issueCertificate()}><Printer className="mr-2 size-4" />Issue & print</Button>
+                <Button variant="outline" disabled={busy} className="cursor-pointer" onClick={() => void issueCertificate()}><Printer className="mr-2 size-4" />Issue & print</Button>
               </CardContent></Card>
             </div> : null}
 
@@ -1074,12 +1588,49 @@ export function ClinicalPage() {
 
       {tab === "formulary" ? (
         <div className="grid gap-6 xl:grid-cols-2">
-          <Card><CardHeader><CardTitle>Import formulary (EML / NHIS)</CardTitle></CardHeader><CardContent className="space-y-4">
-            <div className="space-y-2"><Label>List source</Label><Select value={drugSource} onValueChange={setDrugSource}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="EML">Essential medicines list</SelectItem><SelectItem value="NHIS">NHIS medicines list</SelectItem></SelectContent></Select></div>
-            <p className="text-sm text-muted-foreground">CSV headers: generic_name, form (required), brand_name, strength_text, strength_unit, route. Existing entries are retained; duplicate rows in the file are skipped.</p>
-            <Input type="file" accept=".csv,text/csv" onChange={(event) => void prepareImport("drug", event.target.files?.[0])} disabled={busy} />
-            {preparedImport?.type === "drug" ? <div className="flex flex-wrap gap-2"><Button variant="outline" disabled={busy} onClick={() => void runImport(true)}>Validate {preparedImport.rows.length} rows</Button><Button disabled={busy || !preparedImport.validated} onClick={() => void runImport(false)}>Import validated list</Button></div> : null}
-            <p className="text-xs text-muted-foreground">Import marks each entry against the selected list. Review source licensing and clinical governance before import.</p>
+          <Card><CardHeader><CardTitle>Manage medicines list</CardTitle></CardHeader><CardContent className="space-y-4">
+            <fieldset disabled={!isAdmin} className="grid gap-3 sm:grid-cols-2">
+              <Input value={medicineForm.code} onChange={(event) => setMedicineForm({ ...medicineForm, code: event.target.value })} placeholder="Code" />
+              <Input value={medicineForm.name} onChange={(event) => setMedicineForm({ ...medicineForm, name: event.target.value })} placeholder="Name" />
+              <Input value={medicineForm.strength} onChange={(event) => setMedicineForm({ ...medicineForm, strength: event.target.value })} placeholder="Strength" />
+              <Input value={medicineForm.brand} onChange={(event) => setMedicineForm({ ...medicineForm, brand: event.target.value })} placeholder="Brand (optional)" />
+              <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={medicineForm.covered} onChange={(event) => setMedicineForm({ ...medicineForm, covered: event.target.checked })} />Covered</label>
+              <Input type="number" min="0" step="any" value={medicineForm.nhisTariff} onChange={(event) => setMedicineForm({ ...medicineForm, nhisTariff: event.target.value })} placeholder="NHIS tariff" />
+              <Input type="number" min="0" step="any" value={medicineForm.topup} onChange={(event) => setMedicineForm({ ...medicineForm, topup: event.target.value })} placeholder="Top-up" />
+              <Input type="number" min="0" step="any" value={medicineForm.selfTariff} onChange={(event) => setMedicineForm({ ...medicineForm, selfTariff: event.target.value })} placeholder="Self tariff" />
+            </fieldset>
+            <Button disabled={busy || !isAdmin || !medicineForm.code.trim() || !medicineForm.name.trim()} className="cursor-pointer" onClick={() => void saveMedicine()}>Add medicine</Button>
+            <div className="space-y-2 text-sm">
+              {medicines.map((row) => <div key={row.id} className="rounded border p-2">{row.code} · {row.name}{row.strength ? ` · ${row.strength}` : ""}{row.brand ? ` · ${row.brand}` : ""}</div>)}
+            </div>
+          </CardContent></Card>
+          <Card><CardHeader><CardTitle>Manage investigations list</CardTitle></CardHeader><CardContent className="space-y-4">
+            <fieldset disabled={!isAdmin} className="grid gap-3 sm:grid-cols-2">
+              <Input value={investigationForm.gDrg} onChange={(event) => setInvestigationForm({ ...investigationForm, gDrg: event.target.value })} placeholder="G-DRG" />
+              <Input value={investigationForm.name} onChange={(event) => setInvestigationForm({ ...investigationForm, name: event.target.value })} placeholder="Name" />
+              <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={investigationForm.covered} onChange={(event) => setInvestigationForm({ ...investigationForm, covered: event.target.checked })} />Covered</label>
+              <Input type="number" min="0" step="any" value={investigationForm.nhisTariff} onChange={(event) => setInvestigationForm({ ...investigationForm, nhisTariff: event.target.value })} placeholder="NHIS tariff" />
+              <Input type="number" min="0" step="any" value={investigationForm.topup} onChange={(event) => setInvestigationForm({ ...investigationForm, topup: event.target.value })} placeholder="Top-up" />
+              <Input type="number" min="0" step="any" value={investigationForm.selfTariff} onChange={(event) => setInvestigationForm({ ...investigationForm, selfTariff: event.target.value })} placeholder="Self tariff" />
+            </fieldset>
+            <Button disabled={busy || !isAdmin || !investigationForm.gDrg.trim() || !investigationForm.name.trim()} className="cursor-pointer" onClick={() => void saveInvestigation()}>Add investigation</Button>
+            <div className="space-y-2 text-sm">
+              {investigations.map((row) => <div key={row.id} className="rounded border p-2">{row.gDrg} · {row.name}</div>)}
+            </div>
+          </CardContent></Card>
+          <Card><CardHeader><CardTitle>Manage procedures list</CardTitle></CardHeader><CardContent className="space-y-4">
+            <fieldset disabled={!isAdmin} className="grid gap-3 sm:grid-cols-2">
+              <Input value={procedureForm.gDrg} onChange={(event) => setProcedureForm({ ...procedureForm, gDrg: event.target.value })} placeholder="G-DRG" />
+              <Input value={procedureForm.name} onChange={(event) => setProcedureForm({ ...procedureForm, name: event.target.value })} placeholder="Name" />
+              <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={procedureForm.covered} onChange={(event) => setProcedureForm({ ...procedureForm, covered: event.target.checked })} />Covered</label>
+              <Input type="number" min="0" step="any" value={procedureForm.nhisTariff} onChange={(event) => setProcedureForm({ ...procedureForm, nhisTariff: event.target.value })} placeholder="NHIS tariff" />
+              <Input type="number" min="0" step="any" value={procedureForm.topup} onChange={(event) => setProcedureForm({ ...procedureForm, topup: event.target.value })} placeholder="Top-up" />
+              <Input type="number" min="0" step="any" value={procedureForm.selfTariff} onChange={(event) => setProcedureForm({ ...procedureForm, selfTariff: event.target.value })} placeholder="Self tariff" />
+            </fieldset>
+            <Button disabled={busy || !isAdmin || !procedureForm.gDrg.trim() || !procedureForm.name.trim()} className="cursor-pointer" onClick={() => void saveProcedure()}>Add procedure</Button>
+            <div className="space-y-2 text-sm">
+              {procedures.map((row) => <div key={row.id} className="rounded border p-2">{row.gDrg} · {row.name}</div>)}
+            </div>
           </CardContent></Card>
           <Card><CardHeader><CardTitle>Drug interaction reference</CardTitle></CardHeader><CardContent className="space-y-4">
             <Input value={interactions.genericA} onChange={(event) => setInteractions({ ...interactions, genericA: event.target.value })} placeholder="First generic name (alphabetical)" />
@@ -1088,7 +1639,7 @@ export function ClinicalPage() {
             <Input value={interactions.effect} onChange={(event) => setInteractions({ ...interactions, effect: event.target.value })} placeholder="Clinical effect" />
             <Input value={interactions.management} onChange={(event) => setInteractions({ ...interactions, management: event.target.value })} placeholder="Management guidance" />
             <Input value={interactions.source} onChange={(event) => setInteractions({ ...interactions, source: event.target.value })} placeholder="Evidence source" />
-            <Button disabled={busy || !interactions.genericA.trim() || !interactions.genericB.trim()} onClick={() => void saveInteraction()}>Add interaction</Button>
+            <Button disabled={busy || !interactions.genericA.trim() || !interactions.genericB.trim()} className="cursor-pointer" onClick={() => void saveInteraction()}>Add interaction</Button>
           </CardContent></Card>
           <Card><CardHeader><CardTitle>Import ICD-10 reference</CardTitle></CardHeader><CardContent className="space-y-3">
             <p className="text-sm text-muted-foreground">CSV headers: code, title, chapter, block, is_notifiable, sex_restriction. Import only an authorized ICD-10 dataset.</p>
@@ -1108,18 +1659,56 @@ export function ClinicalPage() {
             <Input value={policyForm.name} onChange={(event) => setPolicyForm({ ...policyForm, name: event.target.value })} placeholder="Policy name" />
             <div className="grid grid-cols-2 gap-3"><div className="space-y-1"><Label>Version</Label><Input type="number" min="1" value={policyForm.version} onChange={(event) => setPolicyForm({ ...policyForm, version: event.target.value })} /></div><div className="space-y-1"><Label>Effective from</Label><Input type="date" value={policyForm.effectiveFrom} onChange={(event) => setPolicyForm({ ...policyForm, effectiveFrom: event.target.value })} /></div></div>
             <Textarea value={policyForm.rules} onChange={(event) => setPolicyForm({ ...policyForm, rules: event.target.value })} rows={10} placeholder={'{"parameters":{},"bands":{"mediumMin":0,"highMin":1}}'} />
-            <Button disabled={busy || !policyForm.code || !policyForm.name || !policyForm.rules} onClick={() => void savePolicy()}>Save approved policy version</Button>
+            <Button disabled={busy || !policyForm.code || !policyForm.name || !policyForm.rules} className="cursor-pointer" onClick={() => void savePolicy()}>
+              {savingPolicy ? <span className="inline-flex items-center gap-2"><PageLoader inline />Saving policy...</span> : "Save approved policy version"}
+            </Button>
           </CardContent></Card>
           <Card><CardHeader><CardTitle>Configured versions</CardTitle></CardHeader><CardContent className="space-y-3">
             {policies.map((policy) => <div key={policy.id} className="flex items-center justify-between gap-3 rounded border p-3">
               <div><p className="font-medium">{policy.name} · v{policy.version}</p><p className="text-sm text-muted-foreground">{policy.code} · Effective {policy.effectiveFrom}</p></div>
               <div className="flex items-center gap-2"><Badge variant={policy.active ? "default" : "secondary"}>{policy.active ? "Active" : "Inactive"}</Badge>
-                <Button size="sm" variant="outline" disabled={busy} onClick={() => void setPolicyActive(policy)}>{policy.active ? "Deactivate" : "Activate"}</Button></div>
+                <Button size="sm" variant="outline" disabled={busy} className="cursor-pointer" onClick={() => void setPolicyActive(policy)}>{policy.active ? "Deactivate" : "Activate"}</Button></div>
             </div>)}
             {policies.length === 0 ? <p className="text-sm text-muted-foreground">No configured EWS policy.</p> : null}
           </CardContent></Card>
         </div>
       ) : null}
+
+      <Dialog
+        open={removalRequest !== null}
+        onOpenChange={(open) => {
+          if (!open) closeRemovalDialog();
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Remove {removalRequest?.entityLabel ?? "item"}</DialogTitle>
+            <DialogDescription>
+              Enter a removal reason. This action is recorded in the patient audit trail.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            <Label htmlFor="removal-reason">Removal reason</Label>
+            <Textarea
+              id="removal-reason"
+              value={removalReason}
+              onChange={(event) => setRemovalReason(event.target.value)}
+              rows={3}
+              placeholder="Explain why this item is being removed"
+            />
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" className="cursor-pointer" onClick={closeRemovalDialog}>
+              Cancel
+            </Button>
+            <Button type="button" className="cursor-pointer" disabled={busy} onClick={confirmRemovalWithReason}>
+              {removalRequest && removingTarget?.entity === removalRequest.entityLabel && removingTarget.id === removalRequest.id
+                ? <span className="inline-flex items-center gap-2"><PageLoader inline />Removing...</span>
+                : "Confirm removal"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {safetyRequest ? <SafetyOverrideDialog alerts={safetyAlerts} onCancel={() => { setSafetyRequest(null); setSafetyAlerts([]); }}
         onConfirm={(overrides) => {

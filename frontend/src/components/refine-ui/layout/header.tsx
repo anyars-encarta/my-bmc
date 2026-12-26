@@ -26,17 +26,18 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { APP_NAME } from "@/constants/app";
+import type { SetupRecord } from "@/types/domain";
 import { cn } from "@/lib/utils";
 import {
   useActiveAuthProvider,
   useGetIdentity,
+  useList,
   useLogout,
   useNotification,
   useOne,
-  useRefineOptions,
   useUpdate,
 } from "@refinedev/core";
-import { BadgeDollarSign, LogOutIcon, PencilLine } from "lucide-react";
+import { Building2, LogOutIcon, PencilLine } from "lucide-react";
 import type { UploadWidgetValue, User } from "@/types";
 
 type CurrentUserIdentity = {
@@ -96,6 +97,8 @@ function DesktopHeader({
   userLoading: boolean;
   onEditProfile: () => void;
 }) {
+  const { mutate: logout, isPending: isLoggingOut } = useLogout();
+
   return (
     <header
       className={cn(
@@ -114,10 +117,7 @@ function DesktopHeader({
         "z-40",
       )}
     >
-      <div className="flex w-full items-center justify-end gap-2">
-        <ThemeToggle />
-        {/* <UserDropdown user={user} onEditProfile={onEditProfile} /> */}
-
+      <div className="flex w-full items-center justify-between">
         <div className="flex gap-2 pl-2">
           <TopUserInfo
             user={user}
@@ -135,6 +135,22 @@ function DesktopHeader({
             <PencilLine className="h-4 w-4" />
           </Button>
         </div>
+
+        <div className="flex items-center gap-2">
+          <ThemeToggle />
+          {/* <UserDropdown user={user} onEditProfile={onEditProfile} /> */}
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-9"
+            onClick={() => logout()}
+            aria-label="Logout"
+            disabled={isLoggingOut}
+          >
+            <LogOutIcon className="mr-1 h-4 w-4" />
+            {isLoggingOut ? "Logging out..." : "Logout"}
+          </Button>
+        </div>
       </div>
     </header>
   );
@@ -147,12 +163,24 @@ function MobileHeader({
   user?: CurrentUserIdentity | null;
   onEditProfile: () => void;
 }) {
+  const { mutate: logout, isPending: isLoggingOut } = useLogout();
   const { open, isMobile } = useSidebar();
-
-  const { title } = useRefineOptions();
-  const appTitle = title?.text ?? APP_NAME;
-  const appIcon = title?.icon ?? (
-    <BadgeDollarSign className="h-4 w-4 text-cyan-500" />
+  const { result } = useList<SetupRecord>({
+    resource: "setup",
+    pagination: { pageSize: 1 },
+  });
+  const setup = result?.data?.[0];
+  const appTitle = setup?.facilityName?.trim() || APP_NAME;
+  const appIcon = setup?.logoUrl ? (
+    <img
+      src={setup.logoUrl}
+      alt={appTitle}
+      className="h-7 w-7 rounded-md object-contain border border-border bg-white p-1"
+    />
+  ) : (
+    <div className="flex h-7 w-7 items-center justify-center rounded-md border border-dashed border-border bg-muted">
+      <Building2 className="h-5 w-5 text-muted-foreground" />
+    </div>
   );
 
   return (
@@ -217,7 +245,19 @@ function MobileHeader({
       </div>
 
       <UserDropdown user={user} onEditProfile={onEditProfile} />
-      <ThemeToggle className={cn("h-8", "w-8")} />
+      <div className="flex items-center gap-2">
+        <ThemeToggle className={cn("h-8", "w-8")} />
+        <Button
+          variant="outline"
+          size="icon"
+          className="h-8 w-8"
+          onClick={() => logout()}
+          aria-label="Logout"
+          disabled={isLoggingOut}
+        >
+          <LogOutIcon className="h-4 w-4" />
+        </Button>
+      </div>
     </header>
   );
 }

@@ -61,12 +61,25 @@ const normalizeEmptyStaffInputs = (value: unknown) => {
 const licenseCreateSchema = z.object({
   licensingBody: z.enum(["MDC", "NMC", "PC", "HPC", "AHPC", "OTHER"]),
   licenceNo: z.string().min(1).max(40),
-  issuedOn: z.string().date().optional(),
+  issuedOn: z.preprocess((value) => {
+    if (value === undefined) return undefined;
+    if (value === null || value === "") return null;
+    return value;
+  }, z.union([z.string().date(), z.null()]).optional()),
   expiresOn: z.string().date(),
+  verifiedAt: z.preprocess((value) => {
+    if (value === undefined) return undefined;
+    if (value === null || value === "") return null;
+    return value;
+  }, z.union([z.string().date(), z.null()]).optional()),
   status: z.enum(["ACTIVE", "EXPIRED", "SUSPENDED", "REVOKED"]).default("ACTIVE"),
   attachmentId: z.string().uuid().optional(),
   note: z.string().max(300).optional(),
 });
+const asTimestamp = (value: string | null | undefined) => {
+  if (!value) return null;
+  return new Date(`${value}T00:00:00.000Z`);
+};
 
 const staffCreateSchema = z.preprocess(
   normalizeEmptyStaffInputs,
@@ -1042,7 +1055,12 @@ router.post("/:id/licenses", requireAnyRole(["super_admin", "hospital_admin", "h
       });
     }
 
-    const [created] = await db.insert(staffLicense).values({ ...parsed.data, staffId }).returning();
+    const [created] = await db.insert(staffLicense).values({
+      ...parsed.data,
+      staffId,
+      verifiedAt: asTimestamp(parsed.data.verifiedAt),
+      verifiedBy: parsed.data.verifiedAt ? req.user?.id ?? null : null,
+    }).returning();
     res.status(201).json({ data: created });
   } catch (error) {
     next(error);
@@ -1063,17 +1081,41 @@ router.patch("/:id/licenses/:licenseId", requireAnyRole(["super_admin", "hospita
         fieldErrors: parsed.error.flatten().fieldErrors,
       });
     }
+    const [current] = await db.select().from(staffLicense)
+      .where(and(eq(staffLicense.id, licenseId), eq(staffLicense.staffId, staffId)))
+      .limit(1);
+    if (!current) {
+      throw notFound("License not found.", "STAFF_LICENSE_NOT_FOUND");
+    }
 
     const updateData = Object.fromEntries(
       Object.entries(parsed.data).filter(([, value]) => value !== undefined),
-    );
+    ) as Record<string, unknown>;
+    if ("verifiedAt" in parsed.data) {
+      const nextVerifiedAt = asTimestamp(parsed.data.verifiedAt);
+      updateData.verifiedAt = nextVerifiedAt;
+      if (!nextVerifiedAt) {
+        updateData.verifiedBy = null;
+      } else {
+        const sameTimestamp = current.verifiedAt?.getTime() === nextVerifiedAt.getTime();
+        updateData.verifiedBy = sameTimestamp ? current.verifiedBy : req.user?.id ?? null;
+      }
+    }
+    const verificationStability = "verifiedAt" in parsed.data
+      ? and(
+        current.verifiedAt ? eq(staffLicense.verifiedAt, current.verifiedAt) : isNull(staffLicense.verifiedAt),
+        current.verifiedBy ? eq(staffLicense.verifiedBy, current.verifiedBy) : isNull(staffLicense.verifiedBy),
+      )
+      : undefined;
     const [updated] = await db
       .update(staffLicense)
       .set(updateData)
-      .where(and(eq(staffLicense.id, licenseId), eq(staffLicense.staffId, staffId)))
+      .where(and(eq(staffLicense.id, licenseId), eq(staffLicense.staffId, staffId), verificationStability))
       .returning();
-
     if (!updated) {
+      if ("verifiedAt" in parsed.data) {
+        throw conflict("License verification changed; refresh and try again.", "STAFF_LICENSE_VERIFICATION_CHANGED");
+      }
       throw notFound("License not found.", "STAFF_LICENSE_NOT_FOUND");
     }
 

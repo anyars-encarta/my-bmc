@@ -22,6 +22,7 @@ import {
   useSidebar as useShadcnSidebar,
 } from "@/components/ui/sidebar";
 import { cn } from "@/lib/utils";
+import { APP_NAME } from "@/constants/app";
 import {
   useActiveAuthProvider,
   useGetIdentity,
@@ -30,7 +31,6 @@ import {
   useMenu,
   type TreeMenuItem,
 } from "@refinedev/core";
-import { APP_NAME } from "@/constants/app";
 import {
   Building2,
   ChevronRight,
@@ -295,6 +295,7 @@ function SidebarItemCollapsible({ item, selectedKey }: MenuItemProps) {
 function SidebarItemDropdown({ item, selectedKey }: MenuItemProps) {
   const { children } = item;
   const Link = useLink();
+  const { isMobile, setOpenMobile } = useShadcnSidebar();
 
   return (
     <DropdownMenu>
@@ -310,6 +311,9 @@ function SidebarItemDropdown({ item, selectedKey }: MenuItemProps) {
             <DropdownMenuItem key={childKey || child.name} asChild>
               <Link
                 to={child.route || ""}
+                onClick={() => {
+                  if (isMobile) setOpenMobile(false);
+                }}
                 className={cn("flex w-full items-center gap-2", {
                   "bg-accent text-accent-foreground": isSelected,
                 })}
@@ -336,7 +340,6 @@ function SidebarItemLink({ item, selectedKey }: MenuItemProps) {
 
 function SidebarHeader() {
   const { open, isMobile } = useShadcnSidebar();
-  const appTitle = APP_NAME;
 
   const { result, query } = useList<SetupRecord>({
     resource: "setup",
@@ -350,6 +353,7 @@ function SidebarHeader() {
     return <PageLoader />;
   }
 
+  const appTitle = record?.facilityName?.trim() || APP_NAME;
   const appIcon = record?.logoUrl ? (
     <img
       src={record.logoUrl}
@@ -366,21 +370,20 @@ function SidebarHeader() {
     <ShadcnSidebarHeader
       className={cn(
         "p-0",
-        "h-16",
+        "min-h-16",
+        "py-2",
         "border-b",
         "border-border",
         "flex-row",
         "items-center",
         "justify-between",
-        "overflow-hidden",
       )}
     >
       <div
         className={cn(
-          "whitespace-nowrap",
           "flex",
           "flex-row",
-          "h-full",
+          "h-auto",
           "items-center",
           "justify-start",
           "gap-2",
@@ -394,12 +397,19 @@ function SidebarHeader() {
       >
         <div>{appIcon}</div>
         <h2
+          title={appTitle}
           className={cn(
             "text-sm",
             "font-bold",
+            "max-w-[13rem]",
+            "whitespace-normal",
+            "break-words",
+            "leading-tight",
             "transition-opacity",
             "duration-200",
             {
+              "w-0 max-w-0 overflow-hidden": !open && !isMobile,
+              "w-auto": open || isMobile,
               "opacity-0": !open,
               "opacity-100": open,
             },
@@ -461,6 +471,14 @@ function SidebarButton({
   ...props
 }: SidebarButtonProps) {
   const Link = useLink();
+  const { isMobile, setOpenMobile } = useShadcnSidebar();
+
+  const handleClick = () => {
+    onClick?.();
+    if (isMobile && item.route) {
+      setOpenMobile(false);
+    }
+  };
 
   const buttonContent = (
     <>
@@ -500,7 +518,7 @@ function SidebarButton({
         },
         className,
       )}
-      onClick={onClick}
+      onClick={handleClick}
       {...props}
     >
       {asLink && item.route ? (
