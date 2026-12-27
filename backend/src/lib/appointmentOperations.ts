@@ -93,9 +93,28 @@ export const generateAppointmentSlots = async (now = new Date(), days = appointm
           .map((row) => [row.staffId, row])).values());
         if (availableWindows.length === 0) continue;
 
-        const selected = availableWindows[0];
         const providerStaffId = template.providerStaffId ?? null;
-        const capacity = template.capacityPerSlot * (template.providerStaffId ? 1 : availableWindows.length);
+        let windowsForCapacity = availableWindows;
+        if (!providerStaffId) {
+          const directBookedRows = await db.select({ providerStaffId: appointmentSlot.providerStaffId })
+            .from(appointmentSlot)
+            .where(and(
+              eq(appointmentSlot.orgUnitId, template.orgUnitId),
+              eq(appointmentSlot.startsAt, new Date(startsAt)),
+              eq(appointmentSlot.status, "OPEN"),
+              isNotNull(appointmentSlot.providerStaffId),
+              isNull(appointmentSlot.templateId),
+              isNull(appointmentSlot.rosterEntryId),
+              sql`${appointmentSlot.bookedCount} > 0`,
+            ));
+          const blockedProviders = new Set(directBookedRows
+            .map((row) => row.providerStaffId)
+            .filter((value): value is string => Boolean(value)));
+          windowsForCapacity = availableWindows.filter((window) => !blockedProviders.has(window.staffId));
+          if (windowsForCapacity.length === 0) continue;
+        }
+        const selected = windowsForCapacity[0];
+        const capacity = template.capacityPerSlot * (template.providerStaffId ? 1 : windowsForCapacity.length);
         if (!providerStaffId) {
           const [existingSlot] = await db.select({
             id: appointmentSlot.id,
@@ -114,7 +133,7 @@ export const generateAppointmentSlots = async (now = new Date(), days = appointm
               capacity,
             }).where(eq(appointmentSlot.id, existingSlot.id));
             await closeInvalidAppointmentSlots(now, existingSlot.id);
-            for (const window of availableWindows) {
+            for (const window of windowsForCapacity) {
               const [replacement] = await db.insert(appointmentSlot).values({
                 templateId: template.id,
                 orgUnitId: template.orgUnitId,
@@ -164,7 +183,6 @@ export const generateAppointmentSlots = async (now = new Date(), days = appointm
               or(
                 isNotNull(appointmentSlot.templateId),
                 isNotNull(appointmentSlot.rosterEntryId),
-                sql`${appointmentSlot.bookedCount} > 0`,
               ),
             ))
             .limit(1);

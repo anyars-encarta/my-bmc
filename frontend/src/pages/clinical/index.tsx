@@ -903,6 +903,9 @@ export function ClinicalPage() {
       if (validUntil !== rx.validUntil) {
         setRx((current) => ({ ...current, validUntil }));
       }
+      if (rx.frequencyCode === "PRN" && !rx.instructions.trim()) {
+        throw new Error("Provide a PRN reason in the instructions field.");
+      }
       await clinicalRequest(`encounters/${encounterId}/prescriptions`, {
         method: "POST",
         body: {
@@ -1028,8 +1031,7 @@ export function ClinicalPage() {
     if (!encounterId) return;
     const printWindow = window.open("", "_blank");
     if (!printWindow) {
-      toast.error("Allow pop-ups to print this medical certificate.");
-      return;
+      throw new Error("Allow pop-ups to print this medical certificate.");
     }
     printWindow.opener = null;
     try {
@@ -1527,7 +1529,7 @@ export function ClinicalPage() {
                   <div className="space-y-1"><Label>Prescription expiry</Label><Input type="date" value={rx.validUntil} readOnly /></div>
                 </div>
                 <Input aria-label="Prescription instructions" value={rx.instructions} onChange={(event) => setRx({ ...rx, instructions: event.target.value })} placeholder="Patient instructions / PRN reason" />
-                <Button disabled={busy || !drugChoice || !rx.dose || !rx.doseUnit || !rx.route || !rx.quantity || !rx.validUntil} className="cursor-pointer" onClick={() => void runWithSafety(createPrescription).catch((error: unknown) => toast.error(errorMessage(error, "Prescription could not be saved.")))}>
+                <Button disabled={busy || !drugChoice || !rx.dose || !rx.doseUnit || !rx.route || !rx.quantity || !rx.validUntil || (rx.frequencyCode === "PRN" && !rx.instructions.trim())} className="cursor-pointer" onClick={() => void runWithSafety(createPrescription).catch((error: unknown) => toast.error(errorMessage(error, "Prescription could not be saved.")))}>
                   {savingPrescriptionDraft ? <span className="inline-flex items-center gap-2"><PageLoader inline />Saving prescription...</span> : "Create prescription draft"}
                 </Button>
                 <div className="space-y-2">{encounterData.prescriptions.map((record) => <div key={record.id} className="rounded border p-3 text-sm">

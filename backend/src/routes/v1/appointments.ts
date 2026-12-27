@@ -845,25 +845,25 @@ router.post("/appointments", requireAnyRole([...APPOINTMENT_WRITE_ROLES]), async
       }
       const scheduledEnd = new Date(input.scheduledStart.getTime() + input.durationMinutes * 60_000);
       const result = await db.execute(sql`
-        WITH provider_gate AS (
+        WITH provider_lock AS (
+          UPDATE staff s
+             SET updated_at = s.updated_at
+           WHERE ${input.providerStaffId}::uuid IS NOT NULL
+             AND s.id = ${input.providerStaffId}::uuid
+             AND NOT EXISTS (
+               SELECT 1
+               FROM appointment a
+               WHERE a.provider_staff_id = ${input.providerStaffId}::uuid
+                 AND a.status IN ('BOOKED', 'CONFIRMED', 'CHECKED_IN', 'IN_PROGRESS')
+                 AND tstzrange(a.scheduled_start, a.scheduled_end, '[)') && tstzrange(${input.scheduledStart}, ${scheduledEnd}, '[)')
+             )
+          RETURNING s.id::text AS provider_key
+        ),
+        provider_gate AS (
           SELECT 'NO_PROVIDER'::text AS key
           WHERE ${input.providerStaffId}::uuid IS NULL
           UNION ALL
-          SELECT locked.provider_key
-          FROM (
-            UPDATE staff s
-               SET updated_at = s.updated_at
-             WHERE ${input.providerStaffId}::uuid IS NOT NULL
-               AND s.id = ${input.providerStaffId}::uuid
-               AND NOT EXISTS (
-                 SELECT 1
-                 FROM appointment a
-                 WHERE a.provider_staff_id = ${input.providerStaffId}::uuid
-                   AND a.status IN ('BOOKED', 'CONFIRMED', 'CHECKED_IN', 'IN_PROGRESS')
-                   AND tstzrange(a.scheduled_start, a.scheduled_end, '[)') && tstzrange(${input.scheduledStart}, ${scheduledEnd}, '[)')
-               )
-            RETURNING s.id::text AS provider_key
-          ) locked
+          SELECT provider_key FROM provider_lock
         ),
         reusable_slot AS (
           UPDATE appointment_slot s
@@ -943,11 +943,9 @@ router.post("/appointments", requireAnyRole([...APPOINTMENT_WRITE_ROLES]), async
            AND NOT EXISTS (
              SELECT 1
              FROM appointment a
-             JOIN appointment_slot ds ON ds.id = a.slot_id
              WHERE a.provider_staff_id = ${targetSlot.providerStaffId}::uuid
                AND a.status IN ('BOOKED', 'CONFIRMED', 'CHECKED_IN', 'IN_PROGRESS')
-               AND ds.template_id IS NULL
-               AND ds.roster_entry_id IS NULL
+               AND a.slot_id IS DISTINCT FROM ${input.slotId}::uuid
                AND tstzrange(a.scheduled_start, a.scheduled_end, '[)') && tstzrange(${targetSlot.startsAt}, ${targetSlot.endsAt}, '[)')
            )
         RETURNING s.id
@@ -965,12 +963,10 @@ router.post("/appointments", requireAnyRole([...APPOINTMENT_WRITE_ROLES]), async
            AND NOT EXISTS (
              SELECT 1
              FROM appointment a
-             JOIN appointment_slot ds ON ds.id = a.slot_id
              WHERE s.provider_staff_id IS NOT NULL
                AND a.provider_staff_id = s.provider_staff_id
                AND a.status IN ('BOOKED', 'CONFIRMED', 'CHECKED_IN', 'IN_PROGRESS')
-               AND ds.template_id IS NULL
-               AND ds.roster_entry_id IS NULL
+               AND a.slot_id IS DISTINCT FROM s.id
                AND tstzrange(a.scheduled_start, a.scheduled_end, '[)') && tstzrange(s.starts_at, s.ends_at, '[)')
            )
          RETURNING s.*
@@ -1096,12 +1092,10 @@ router.post("/appointments/:id/reschedule", requireAnyRole([...APPOINTMENT_WRITE
            AND NOT EXISTS (
              SELECT 1
              FROM appointment a
-             JOIN appointment_slot ds ON ds.id = a.slot_id
              WHERE a.provider_staff_id = ${targetSlot.providerStaffId}::uuid
                AND a.status IN ('BOOKED', 'CONFIRMED', 'CHECKED_IN', 'IN_PROGRESS')
                AND a.id <> (SELECT id FROM old_record)
-               AND ds.template_id IS NULL
-               AND ds.roster_entry_id IS NULL
+               AND a.slot_id IS DISTINCT FROM ${input.slotId}::uuid
                AND tstzrange(a.scheduled_start, a.scheduled_end, '[)') && tstzrange(${targetSlot.startsAt}, ${targetSlot.endsAt}, '[)')
            )
         RETURNING s.id
@@ -1120,13 +1114,11 @@ router.post("/appointments/:id/reschedule", requireAnyRole([...APPOINTMENT_WRITE
            AND NOT EXISTS (
              SELECT 1
              FROM appointment a
-             JOIN appointment_slot ds ON ds.id = a.slot_id
              WHERE s.provider_staff_id IS NOT NULL
                AND a.provider_staff_id = s.provider_staff_id
                AND a.status IN ('BOOKED', 'CONFIRMED', 'CHECKED_IN', 'IN_PROGRESS')
                AND a.id <> (SELECT id FROM old_record)
-               AND ds.template_id IS NULL
-               AND ds.roster_entry_id IS NULL
+               AND a.slot_id IS DISTINCT FROM s.id
                AND tstzrange(a.scheduled_start, a.scheduled_end, '[)') && tstzrange(s.starts_at, s.ends_at, '[)')
            )
          RETURNING s.*

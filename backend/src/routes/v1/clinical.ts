@@ -2056,7 +2056,13 @@ router.post("/encounters/:id/prescriptions", requireAnyRole(DOCTORS), async (req
       if (!sourceMedicine) {
         throw validationError("One or more selected medicines are inactive or unavailable.", "PRESCRIPTION_DRUG_INVALID");
       }
-      const [sameIdDrug] = await db.select({ id: drug.id, active: drug.active }).from(drug)
+      const [sameIdDrug] = await db.select({
+        id: drug.id,
+        active: drug.active,
+        genericName: drug.genericName,
+        brandName: drug.brandName,
+        strengthText: drug.strengthText,
+      }).from(drug)
         .where(eq(drug.id, medicineId))
         .limit(1);
       if (sameIdDrug) {
@@ -2066,8 +2072,13 @@ router.post("/encounters/:id/prescriptions", requireAnyRole(DOCTORS), async (req
             "PRESCRIPTION_DRUG_INACTIVE_MAPPING",
           );
         }
-        medicineDrugMap.set(medicineId, sameIdDrug.id);
-        continue;
+        const sameIdentity = sameIdDrug.genericName.toLocaleLowerCase() === sourceMedicine.name.toLocaleLowerCase()
+          && (sameIdDrug.brandName ?? null) === (sourceMedicine.brand ?? null)
+          && (sameIdDrug.strengthText ?? null) === (sourceMedicine.strength ?? null);
+        if (sameIdentity) {
+          medicineDrugMap.set(medicineId, sameIdDrug.id);
+          continue;
+        }
       }
       const [inactiveDrug] = await db.select({ id: drug.id }).from(drug).where(and(
         eq(sql<string>`lower(${drug.genericName})`, sourceMedicine.name.toLocaleLowerCase()),
@@ -2115,12 +2126,14 @@ router.post("/encounters/:id/prescriptions", requireAnyRole(DOCTORS), async (req
       .innerJoin(drug, eq(drug.id, prescriptionItem.drugId))
       .where(and(eq(prescription.patientId, record.patientId), inArray(prescription.status, ["ISSUED", "PARTIALLY_DISPENSED"])));
     const alerts: Array<{ code: string; severity: "STOP" | "WARN"; message: string }> = [];
+    const itemAlertCodes = new Map<string, string[]>();
     for (const prescribed of payload.items) {
       const itemMedicine = itemMedicineById.get(prescribed.drugId);
       if (!itemMedicine) continue;
       const mappedDrugId = medicineDrugMap.get(itemMedicine.id) ?? itemMedicine.id;
       const currentGenericName = mappedDrugById.get(mappedDrugId)?.genericName ?? itemMedicine.name;
       const currentGeneric = currentGenericName.toLocaleLowerCase();
+      const codesForItem: string[] = [];
       const interactingGenerics = Array.from(new Set([
         ...activeMedicationRows.map((item) => item.genericName.toLocaleLowerCase()),
         ...payload.items
@@ -2141,28 +2154,32 @@ router.post("/encounters/:id/prescriptions", requireAnyRole(DOCTORS), async (req
             inArray(sql<string>`lower(${drugInteraction.genericA})`, interactingGenerics)),
         ))
         : [];
-      alerts.push(...evaluateDrugSafety({
+      const safetyAlerts = evaluateDrugSafety({
         drug: { id: mappedDrugId, genericName: currentGenericName },
         allergies,
         activeDrugs: interactingGenerics,
         interactions,
-      }));
+      });
+      alerts.push(...safetyAlerts);
+      codesForItem.push(...safetyAlerts.map((alert) => alert.code));
       if (activeMedicationRows.some((active) => active.genericName.toLocaleLowerCase() === currentGeneric)) {
-        alerts.push({
+        const duplicateAlert = {
           code: `DUPLICATE_MEDICATION_${itemMedicine.id}`,
           severity: "STOP",
           message: `${itemMedicine.name} is already on an active prescription.`,
-        });
+        } as const;
+        alerts.push(duplicateAlert);
+        codesForItem.push(duplicateAlert.code);
       }
+      itemAlertCodes.set(itemMedicine.id, codesForItem);
     }
     const reasons = recordSafetyOverrides(alerts, payload.overrides);
     const items = payload.items.map((item) => {
-      const matchingMedicine = medicineRows.find((candidate) => candidate.id === item.drugId);
-      const alert = alerts.find((candidate) => matchingMedicine &&
-        candidate.message.toLocaleLowerCase().includes(matchingMedicine.name.toLocaleLowerCase()));
+      const codes = itemAlertCodes.get(item.drugId) ?? [];
+      const overrideCode = codes.find((code) => reasons.has(code)) ?? null;
       return {
         ...item,
-        alertOverrideReason: alert ? reasons.get(alert.code) ?? null : null,
+        alertOverrideReason: overrideCode ? reasons.get(overrideCode) ?? null : null,
       };
     });
     for (const medicineId of unresolvedMedicineIds) {
