@@ -9,6 +9,18 @@ export type MeResponse = {
     status: string;
     role?: string | null;
   };
+  staff?: {
+    id: string;
+    firstName: string;
+    lastName: string;
+    email: string;
+    phone?: string | null;
+    employeeId: string;
+    department?: string | null;
+    position?: string | null;
+    jobRoleName?: string | null;
+    status: string;
+  } | null;
   roles: string[];
   unitScopes: Array<{
     orgUnitId: string;

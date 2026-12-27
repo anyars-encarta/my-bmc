@@ -305,6 +305,10 @@
   @apply text-3xl font-semibold tracking-tight text-sky-700;
 }
 
+.sign-in-brand-kicker {
+  @apply mb-3 inline-flex w-fit rounded-full border border-cyan-200/80 bg-cyan-50 px-3 py-1 text-xs font-semibold uppercase tracking-[0.18em] text-cyan-700;
+}
+
 .sign-in-field-label {
   @apply text-sm font-semibold text-slate-800;
 }
@@ -398,6 +402,62 @@
 
 .sign-in-hero-image {
   @apply relative z-10 h-full w-full max-h-full max-w-full rounded-[1.75rem] object-contain object-center opacity-55 shadow-[0_18px_50px_rgba(15,23,42,0.28)];
+}
+
+.dark .auth-shell::before {
+  background:
+    radial-gradient(circle at 12% 18%, rgba(6, 182, 212, 0.18), transparent 30%),
+    radial-gradient(circle at 88% 14%, rgba(16, 185, 129, 0.16), transparent 28%),
+    linear-gradient(135deg, rgba(2, 6, 23, 0.94), rgba(15, 23, 42, 0.88));
+}
+
+.dark .sign-in-card-surface {
+  @apply border-white/10 bg-slate-950/78 shadow-[0_30px_80px_rgba(2,6,23,0.55)];
+}
+
+.dark .sign-in-mobile-hero {
+  @apply border-white/10 bg-slate-900/72 shadow-[0_20px_60px_rgba(2,6,23,0.45)];
+}
+
+.dark .sign-in-mobile-title {
+  @apply text-slate-100;
+}
+
+.dark .sign-in-mobile-description {
+  @apply text-slate-300;
+}
+
+.dark .sign-in-mobile-media {
+  @apply border-cyan-800/35 bg-linear-to-br from-slate-900 to-slate-800;
+}
+
+.dark .sign-in-title {
+  @apply text-cyan-300;
+}
+
+.dark .sign-in-brand-kicker {
+  @apply border-cyan-500/40 bg-cyan-500/10 text-cyan-200;
+}
+
+.dark .sign-in-field-label {
+  @apply text-slate-200;
+}
+
+.dark .sign-in-field-input {
+  @apply border-slate-700 bg-slate-900/82 text-slate-100 placeholder:text-slate-500;
+}
+
+.dark .sign-in-field-input:focus-visible {
+  @apply border-cyan-500 ring-cyan-500/35;
+}
+
+.dark .sign-in-link {
+  @apply text-cyan-300 hover:text-emerald-300;
+}
+
+.dark .sign-in-hero-pane::before {
+  background: linear-gradient(155deg, rgba(8, 47, 73, 0.9), rgba(4, 120, 87, 0.82));
+  box-shadow: 0 25px 80px rgba(8, 47, 73, 0.45);
 }
 
 @keyframes sign-in-card-enter {

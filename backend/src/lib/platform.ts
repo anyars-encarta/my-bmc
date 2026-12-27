@@ -3,7 +3,7 @@ import { and, eq, sql } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
 
 import { db } from "../db/index.js";
-import { appUserRole, auditLog, user, userUnitScope } from "../db/schema/index.js";
+import { appUserRole, auditLog, jobRole, staff, user, userUnitScope } from "../db/schema/index.js";
 import {
   APP_ROLES,
   isAppRole,
@@ -259,6 +259,23 @@ export const loadMePayload = async (userId: string, fallbackRole: StoredUserRole
     .from(user)
     .where(eq(user.id, userId))
     .limit(1);
+  const [linkedStaff] = await db
+    .select({
+      id: staff.id,
+      firstName: staff.firstName,
+      lastName: staff.lastName,
+      email: staff.email,
+      phone: staff.phone,
+      employeeId: staff.employeeId,
+      department: staff.department,
+      position: staff.position,
+      jobRoleName: jobRole.name,
+      status: staff.status,
+    })
+    .from(staff)
+    .leftJoin(jobRole, eq(staff.jobRoleId, jobRole.id))
+    .where(eq(staff.userId, userId))
+    .limit(1);
 
   if (!currentUser) {
     return null;
@@ -278,6 +295,7 @@ export const loadMePayload = async (userId: string, fallbackRole: StoredUserRole
 
   return {
     user: currentUser,
+    staff: linkedStaff ?? null,
     roles,
     unitScopes: scopes,
     permissions,

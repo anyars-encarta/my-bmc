@@ -75,6 +75,12 @@ type RebookTask = {
   patientName: string;
   unitName: string;
 };
+type AppointmentPatientChoice = {
+  id: string;
+  name: string;
+  mrn: string | null;
+  phone: string | null;
+};
 
 const today = () => new Date().toISOString().slice(0, 10);
 const shiftDate = (value: string, days: number) => {
@@ -100,8 +106,8 @@ function AppointmentPatientSearch({
   value,
   onChange,
 }: {
-  value: { id: string; name: string } | null;
-  onChange: (patient: { id: string; name: string } | null) => void;
+  value: AppointmentPatientChoice | null;
+  onChange: (patient: AppointmentPatientChoice | null) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [term, setTerm] = useState("");
@@ -132,7 +138,7 @@ function AppointmentPatientSearch({
     <div className="relative">
       <Button type="button" variant="outline" className="w-full justify-start font-normal" onClick={() => setOpen((state) => !state)}>
         <UserRound aria-hidden="true" className="mr-2 size-4" />
-        {value?.name ?? "Search patient by name"}
+        {value ? `${value.name} · MRN: ${value.mrn ?? "Unavailable"} · Phone: ${value.phone ?? "Unavailable"}` : "Search patient by name"}
       </Button>
       {open ? (
         <div className="absolute z-30 mt-1 w-full rounded-md border bg-popover p-2 shadow-lg">
@@ -147,12 +153,20 @@ function AppointmentPatientSearch({
                 key={patient.id}
                 className="block w-full rounded-sm px-2 py-2 text-left text-sm hover:bg-accent"
                 onClick={() => {
-                  onChange({ id: patient.id, name: patient.fullName });
+                  onChange({
+                    id: patient.id,
+                    name: patient.fullName,
+                    mrn: patient.mrn,
+                    phone: patient.phone ?? null,
+                  });
                   setOpen(false);
                   setTerm("");
                 }}
               >
-                {patient.fullName}
+                <span className="block font-medium">{patient.fullName}</span>
+                <span className="block text-xs text-muted-foreground">
+                  MRN: {patient.mrn ?? "Unavailable"} · Phone: {patient.phone ?? "Unavailable"}
+                </span>
               </button>
             ))}
           </div>
@@ -173,7 +187,15 @@ export function AppointmentsPage() {
   const [selectedDate, setSelectedDate] = useState(today());
   const [unitId, setUnitId] = useState("");
   const [selectedSlotId, setSelectedSlotId] = useState("");
-  const [patientChoice, setPatientChoice] = useState<{ id: string; name: string } | null>(null);
+  const [bookingMode, setBookingMode] = useState<"slot" | "direct">("slot");
+  const [directStartAt, setDirectStartAt] = useState(() => {
+    const date = new Date(Date.now() + 60 * 60_000);
+    date.setMinutes(Math.ceil(date.getMinutes() / 15) * 15, 0, 0);
+    return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+  });
+  const [directDurationMinutes, setDirectDurationMinutes] = useState("20");
+  const [directProviderId, setDirectProviderId] = useState("");
+  const [patientChoice, setPatientChoice] = useState<AppointmentPatientChoice | null>(null);
   const [appointmentType, setAppointmentType] = useState("NEW");
   const [bookedVia, setBookedVia] = useState("FRONT_DESK");
   const [reason, setReason] = useState("");
@@ -382,24 +404,45 @@ export function AppointmentsPage() {
   };
 
   const createAppointment = async () => {
-    if (!scheduleIsCurrent) {
+    if (bookingMode === "slot" && !scheduleIsCurrent) {
       toast.error("Wait for the selected clinic schedule to finish loading.");
       return;
     }
-    if (!patientChoice || !selectedSlotId) {
-      toast.error("Choose a patient and an available slot.");
+    if (!patientChoice) {
+      toast.error("Choose a patient.");
+      return;
+    }
+    if (bookingMode === "slot" && !selectedSlotId) {
+      toast.error("Choose an available slot.");
+      return;
+    }
+    if (bookingMode === "direct" && (!unitId || !directStartAt)) {
+      toast.error("Choose a clinic and appointment time.");
       return;
     }
     setBusy(true);
     try {
+      const booking = bookingMode === "slot"
+        ? { patientId: patientChoice.id, slotId: selectedSlotId, appointmentType, bookedVia, reason: reason || null }
+        : {
+          patientId: patientChoice.id,
+          orgUnitId: unitId,
+          providerStaffId: directProviderId || null,
+          scheduledStart: new Date(directStartAt).toISOString(),
+          durationMinutes: Number(directDurationMinutes),
+          appointmentType,
+          bookedVia,
+          reason: reason || null,
+        };
       await appointmentRequest("appointments", {
         method: "POST",
-        body: { patientId: patientChoice.id, slotId: selectedSlotId, appointmentType, bookedVia, reason: reason || null },
+        body: booking,
       });
       toast.success("Appointment booked.");
       setPatientChoice(null);
       setSelectedSlotId("");
       setReason("");
+      setDirectProviderId("");
       await Promise.all([loadSchedule(), loadRescheduleSlots(unitId)]);
     } catch (error) {
       toast.error(errorMessage(error, "Appointment could not be booked."));
@@ -530,7 +573,7 @@ export function AppointmentsPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold">Appointments</h1>
-          <p className="text-sm text-muted-foreground">Book roster-backed clinic slots, check in patients and manage clinic sessions.</p>
+          <p className="text-sm text-muted-foreground">Book appointments from roster-backed slots or set a time directly, check in patients and manage clinic sessions.</p>
         </div>
         <Button type="button" variant="outline" onClick={() => void refresh()}>
           <RefreshCw aria-hidden="true" className="mr-2 size-4" /> Refresh
@@ -551,11 +594,11 @@ export function AppointmentsPage() {
                 searchPlaceholder="Search clinics…"
               />
             </div>
-            <Button variant="outline" onClick={() => setWeekStart((current) => shiftDate(current, -7))} aria-label="Previous week">
+            <Button variant="outline" className="cursor-pointer" onClick={() => setWeekStart((current) => shiftDate(current, -7))} aria-label="Previous week">
               <ChevronLeft aria-hidden="true" />
             </Button>
-            <Button variant="outline" onClick={() => setWeekStart(today())}>Today</Button>
-            <Button variant="outline" onClick={() => setWeekStart((current) => shiftDate(current, 7))} aria-label="Next week">
+            <Button variant="outline" className="cursor-pointer" onClick={() => setWeekStart(today())}>Today</Button>
+            <Button variant="outline" className="cursor-pointer" onClick={() => setWeekStart((current) => shiftDate(current, 7))} aria-label="Next week">
               <ChevronRight aria-hidden="true" />
             </Button>
           </div>
@@ -565,7 +608,7 @@ export function AppointmentsPage() {
                 type="button"
                 key={day}
                 variant={selectedDate === day ? "default" : "outline"}
-                className="h-auto min-h-14 flex-col"
+                className="h-auto min-h-14 flex-col cursor-pointer"
                 onClick={() => setSelectedDate(day)}
               >
                 <span>{dateLabel(day)}</span>
@@ -586,7 +629,7 @@ export function AppointmentsPage() {
                 <p className="rounded-md border border-dashed p-4 text-sm text-muted-foreground">Schedule is unavailable. Refresh to try again.</p>
               ) : dateSlots.filter((slot) => slot.available).length === 0 ? (
                 <p className="rounded-md border border-dashed p-4 text-sm text-muted-foreground">
-                  No bookable slots. Slots appear only when clinic providers are rostered.
+                  No generated slots for this date. You can still book by setting an appointment time directly.
                 </p>
               ) : dateSlots.filter((slot) => slot.available).map((slot) => (
                 <button
@@ -610,9 +653,44 @@ export function AppointmentsPage() {
             <div className="space-y-3 rounded-md border p-4">
               <h3 className="font-medium">Book an appointment</h3>
               <div className="space-y-2">
+                <Label>Booking time</Label>
+                <Select value={bookingMode} onValueChange={(value) => setBookingMode(value === "direct" ? "direct" : "slot")}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="slot">Choose an available slot</SelectItem>
+                    <SelectItem value="direct">Set appointment time directly</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-2">
                 <Label>Patient</Label>
                 <AppointmentPatientSearch value={patientChoice} onChange={setPatientChoice} />
               </div>
+              {bookingMode === "direct" ? (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="space-y-2">
+                    <Label htmlFor="appointment-start">Appointment date and time</Label>
+                    <Input id="appointment-start" type="datetime-local" value={directStartAt} onChange={(event) => setDirectStartAt(event.target.value)} />
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="appointment-duration">Duration (minutes)</Label>
+                    <Input id="appointment-duration" type="number" min={5} max={240} step={5} value={directDurationMinutes} onChange={(event) => setDirectDurationMinutes(event.target.value)} />
+                  </div>
+                  <div className="space-y-2 sm:col-span-2">
+                    <Label>Provider (optional)</Label>
+                    <SearchableSelect
+                      options={providerOptions}
+                      value={directProviderId}
+                      onValueChange={setDirectProviderId}
+                      placeholder="Pooled clinic team"
+                      searchPlaceholder="Search staff…"
+                    />
+                  </div>
+                  <p className="text-sm text-muted-foreground sm:col-span-2">
+                    A clinic session template is not required. The appointment is booked for the selected clinic, time and optional provider.
+                  </p>
+                </div>
+              ) : null}
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-2">
                   <Label>Appointment type</Label>
@@ -636,7 +714,11 @@ export function AppointmentsPage() {
                 <Label htmlFor="appointment-reason">Reason (optional)</Label>
                 <Input id="appointment-reason" maxLength={300} value={reason} onChange={(event) => setReason(event.target.value)} />
               </div>
-              <Button disabled={busy || !scheduleIsCurrent || !selectedSlotId || !patientChoice} onClick={() => void createAppointment()}>
+              <Button disabled={busy || !patientChoice ||
+                (bookingMode === "slot" && (!scheduleIsCurrent || !selectedSlotId)) ||
+                (bookingMode === "direct" && (!unitId || !directStartAt || !directDurationMinutes))}
+                className="cursor-pointer"
+                onClick={() => void createAppointment()}>
                 <Plus aria-hidden="true" className="mr-2 size-4" /> Book appointment
               </Button>
             </div>
@@ -661,7 +743,7 @@ export function AppointmentsPage() {
           {rescheduleSlotsError ? (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 p-3">
               <p className="text-sm text-destructive">{rescheduleSlotsError}</p>
-              <Button type="button" size="sm" variant="outline" disabled={rescheduleSlotsLoading} onClick={() => void loadRescheduleSlots(unitId)}>Retry destination slots</Button>
+              <Button type="button" size="sm" variant="outline" disabled={rescheduleSlotsLoading} className="cursor-pointer" onClick={() => void loadRescheduleSlots(unitId)}>Retry destination slots</Button>
             </div>
           ) : null}
           {!scheduleLoading && scheduleIsCurrent && dateAppointments.length === 0 ? <p className="text-sm text-muted-foreground">No appointments for this date.</p> : null}
@@ -677,7 +759,7 @@ export function AppointmentsPage() {
                 <Badge variant={record.status === "BOOKED" ? "secondary" : "outline"}>{record.status.replaceAll("_", " ")}</Badge>
                 {["BOOKED", "CONFIRMED"].includes(record.status) ? (
                   <>
-                    <Button size="sm" onClick={() => void checkIn(record)}>Check in</Button>
+                    <Button size="sm" className="cursor-pointer" onClick={() => void checkIn(record)}>Check in</Button>
                     <div className="min-w-52">
                       <SearchableSelect
                         options={rescheduleSlotOptions}
@@ -688,7 +770,7 @@ export function AppointmentsPage() {
                         searchPlaceholder="Search available times…"
                       />
                     </div>
-                    <Button size="sm" variant="outline" disabled={!rescheduleSlotIds[record.id] || rescheduleSlotsLoading || rescheduleSlotsUnitId !== unitId} onClick={() => void reschedule(record)}>Reschedule</Button>
+                    <Button size="sm" variant="outline" className="cursor-pointer" disabled={!rescheduleSlotIds[record.id] || rescheduleSlotsLoading || rescheduleSlotsUnitId !== unitId} onClick={() => void reschedule(record)}>Reschedule</Button>
                     <Button size="sm" variant="outline" onClick={() => void cancelAppointment(record)}>Cancel</Button>
                   </>
                 ) : null}
@@ -737,7 +819,7 @@ export function AppointmentsPage() {
             {templates.map((template) => (
               <div key={template.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-3 text-sm">
                 <span>{template.unitName} · {weekdayOptions[template.weekday - 1]?.label} · {template.startTime.slice(0, 5)}–{template.endTime.slice(0, 5)} · {template.providerName}{template.providerEmployeeId ? ` · Employee ID: ${template.providerEmployeeId}` : ""}</span>
-                <Button size="sm" variant="outline" onClick={() => startTemplateEdit(template)}>Edit</Button>
+                <Button size="sm" variant="outline" className="cursor-pointer" onClick={() => startTemplateEdit(template)}>Edit</Button>
               </div>
             ))}
           </div>

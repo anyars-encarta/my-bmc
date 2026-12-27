@@ -17,6 +17,12 @@ type IcdSearchResponse = {
 
 type IcdCodeInfoResponse = {
   code?: unknown;
+  stemId?: unknown;
+};
+
+type IcdLinearizationEntityResponse = {
+  code?: unknown;
+  title?: unknown;
 };
 
 type CachedToken = {
@@ -213,11 +219,24 @@ export const searchIcd11 = async (query: string, limit = 8, language?: string) =
   return mapIcd11Entities(payload?.destinationEntities).slice(0, limit);
 };
 
-export const findIcd11Code = async (code: string) => {
+export const findIcd11Code = async (code: string, searchTerm = code) => {
   const config = getIcdConfig();
   if (!config.releaseVersion) {
     throw new ApiError(500, "ICD11_RELEASE_MISSING", "ICD_API_RELEASE_VERSION must be configured.");
   }
+  const normalizeCode = (value: string) => value.trim().replaceAll(".", "").toUpperCase();
+  const requestedCode = normalizeCode(code);
+  const findSearchResult = async () => {
+    const attempts = [searchTerm, code]
+      .map((value) => value.trim())
+      .filter((value, index, list) => value.length >= 2 && list.indexOf(value) === index);
+    for (const query of attempts) {
+      const results = await searchIcd11(query, 50);
+      const matched = results.find((result) => normalizeCode(result.code) === requestedCode);
+      if (matched) return matched;
+    }
+    return null;
+  };
   const token = await requestAccessToken(config.timeoutMs);
   const codeInfoUrl = new URL(
     `${ICD_API_BASE}/icd/release/11/${encodeURIComponent(config.releaseVersion)}/mms/codeinfo/${encodeURIComponent(code)}`,
@@ -233,17 +252,52 @@ export const findIcd11Code = async (code: string) => {
     cache: "no-store",
   }, config.timeoutMs, "Timed out while validating the WHO ICD-11 code.");
 
-  if (response.status === 400 || response.status === 404) return null;
+  if (response.status === 400 || response.status === 404) return findSearchResult();
   if (!response.ok) {
     if (response.status === 401) tokenCache = null;
     throw new ApiError(502, "ICD11_CODE_LOOKUP_FAILED", "Failed to validate the WHO ICD-11 code.");
   }
   const codeInfo = rawPayload as IcdCodeInfoResponse | null;
   const verifiedCode = typeof codeInfo?.code === "string" ? codeInfo.code : null;
-  if (!verifiedCode || verifiedCode.toUpperCase() !== code.toUpperCase()) {
-    return null;
+  if (!verifiedCode || normalizeCode(verifiedCode) !== requestedCode) {
+    return findSearchResult();
   }
 
-  const results = await searchIcd11(code, 20);
-  return results.find((result) => result.code.toUpperCase() === verifiedCode.toUpperCase()) ?? null;
+  const rawStemId = typeof codeInfo?.stemId === "string" ? codeInfo.stemId.trim() : "";
+  const stemId = rawStemId.split("/").filter(Boolean).at(-1) ?? "";
+  if (!/^\d+$/.test(stemId)) return findSearchResult();
+
+  const entityUrl = new URL(
+    `${ICD_API_BASE}/icd/release/11/${encodeURIComponent(config.releaseVersion)}/mms/${encodeURIComponent(stemId)}`,
+  );
+  const { response: entityResponse, payload: rawEntity } = await fetchJson(entityUrl, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/json",
+      "Accept-Language": config.defaultLanguage,
+      "API-Version": "v2",
+    },
+    cache: "no-store",
+  }, config.timeoutMs, "Timed out while resolving the WHO ICD-11 diagnosis title.");
+
+  if (entityResponse.status === 400 || entityResponse.status === 404) return findSearchResult();
+  if (!entityResponse.ok) {
+    if (entityResponse.status === 401) tokenCache = null;
+    throw new ApiError(502, "ICD11_ENTITY_LOOKUP_FAILED", "Failed to resolve the WHO ICD-11 diagnosis.");
+  }
+
+  const entity = rawEntity as IcdLinearizationEntityResponse | null;
+  const entityCode = typeof entity?.code === "string" ? entity.code.trim() : "";
+  const description = sanitizeIcdTitle(parseTitle(entity?.title));
+  if (!entityCode || normalizeCode(entityCode) !== normalizeCode(verifiedCode) || !description) {
+    return findSearchResult();
+  }
+
+  return {
+    id: `${entityCode}-${description}`,
+    code: entityCode,
+    description,
+    codeSystem: "ICD-11",
+  };
 };

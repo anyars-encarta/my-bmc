@@ -17,6 +17,15 @@ describe("OpenFDA medication search helpers", () => {
     assert.doesNotMatch(query, /:\*/);
   });
 
+  test("expands paracetamol-like terms to include acetaminophen aliases", () => {
+    const query = buildOpenFdaSearchQuery("parace");
+    assert.ok(query);
+    assert.match(query, /generic_name:parace\*/);
+    assert.match(query, /generic_name:acetaminophen\*/);
+    assert.match(query, /\sOR\s/);
+    assert.doesNotMatch(query, /\sAND\s/);
+  });
+
   test("bounds API timeouts and defaults to eight seconds", () => {
     assert.equal(parseOpenFdaTimeoutMs(undefined), 8_000);
     assert.equal(parseOpenFdaTimeoutMs("100000"), 15_000);
