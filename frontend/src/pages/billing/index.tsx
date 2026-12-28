@@ -10,7 +10,9 @@ import { Label } from "@/components/ui/label";
 import { SearchableSelect, type SearchableSelectOption } from "@/components/ui/searchable-select";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { useDebouncedValue } from "@/hooks/use-registry";
 import { errorMessage, registryRequest, withQuery } from "@/lib/patients-api";
+import type { PatientSummary } from "@/types/patients";
 
 type BillRow = {
   id: string;
@@ -53,14 +55,113 @@ type MomoReconItem = {
   reason: string | null;
   payload: Record<string, unknown> | null;
 };
+type BillingPatientChoice = {
+  id: string;
+  name: string;
+  mrn: string | null;
+  phone: string | null;
+};
 
 const money = (value: string | number | null | undefined) => {
   const parsed = Number(value ?? 0);
   return `GHS ${Number.isFinite(parsed) ? parsed.toFixed(2) : "0.00"}`;
 };
 
+function BillingPatientSearch({
+  value,
+  onChange,
+}: {
+  value: BillingPatientChoice | null;
+  onChange: (choice: BillingPatientChoice | null) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [term, setTerm] = useState("");
+  const [results, setResults] = useState<PatientSummary[]>([]);
+  const [loading, setLoading] = useState(false);
+  const query = useDebouncedValue(term.trim(), 300);
+
+  useEffect(() => {
+    if (!open || query.length < 2) {
+      setResults([]);
+      return;
+    }
+    let active = true;
+    setLoading(true);
+    registryRequest<PatientSummary[]>(withQuery("patients", { q: query, limit: 20 }))
+      .then(({ data }) => {
+        if (active) setResults(data.filter((row) => !row.masked));
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        setResults([]);
+        toast.error(errorMessage(error, "Patient search failed."));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [open, query]);
+
+  return (
+    <div className="relative">
+      <Button type="button" variant="outline" className="w-full justify-start font-normal" onClick={() => setOpen((state) => !state)}>
+        <span className="truncate">
+          {value ? `${value.name} · MRN: ${value.mrn ?? "Unavailable"} · Phone: ${value.phone ?? "Unavailable"}` : "Search patient by name"}
+        </span>
+      </Button>
+      {open ? (
+        <div className="absolute z-30 mt-1 w-full rounded-md border bg-popover p-2 shadow-lg">
+          <Input autoFocus value={term} onChange={(event) => setTerm(event.target.value)} placeholder="Type at least 2 characters" />
+          <div className="max-h-56 overflow-y-auto py-1">
+            {query.length < 2 ? <p className="p-2 text-sm text-muted-foreground">Type at least 2 characters.</p> : null}
+            {loading ? <p className="p-2 text-sm text-muted-foreground">Searching…</p> : null}
+            {!loading && query.length >= 2 && results.length === 0 ? <p className="p-2 text-sm text-muted-foreground">No matching patients.</p> : null}
+            {results.map((patient) => (
+              <button
+                type="button"
+                key={patient.id}
+                className="block w-full rounded-sm px-2 py-2 text-left text-sm hover:bg-accent"
+                onClick={() => {
+                  onChange({
+                    id: patient.id,
+                    name: patient.fullName,
+                    mrn: patient.mrn,
+                    phone: patient.phone ?? null,
+                  });
+                  setOpen(false);
+                  setTerm("");
+                }}
+              >
+                <span className="block font-medium">{patient.fullName}</span>
+                <span className="block text-xs text-muted-foreground">
+                  MRN: {patient.mrn ?? "Unavailable"} · Phone: {patient.phone ?? "Unavailable"}
+                </span>
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <Button type="button" variant="ghost" size="sm" onClick={() => setOpen(false)}>Close</Button>
+            {value ? (
+              <Button type="button" variant="ghost" size="sm" onClick={() => {
+                onChange(null);
+                setOpen(false);
+              }}
+              >
+                Clear
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function BillingPage() {
   const [query, setQuery] = useState("");
+  const [selectedPatient, setSelectedPatient] = useState<BillingPatientChoice | null>(null);
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [bills, setBills] = useState<BillRow[]>([]);
   const [selectedBillId, setSelectedBillId] = useState("");
@@ -95,6 +196,7 @@ export function BillingPage() {
   const refreshBills = async () => {
     const result = await registryRequest<BillRow[]>(withQuery("bills", {
       q: query || undefined,
+      patientId: selectedPatient?.id ?? undefined,
       status: statusFilter === "ALL" ? undefined : statusFilter,
       limit: 80,
     }));
@@ -124,7 +226,7 @@ export function BillingPage() {
 
   useEffect(() => {
     refreshBills().catch((error: unknown) => toast.error(errorMessage(error, "Bills could not be loaded.")));
-  }, [query, statusFilter]);
+  }, [query, selectedPatient, statusFilter]);
 
   useEffect(() => {
     if (!selectedBillId) {
@@ -272,6 +374,23 @@ export function BillingPage() {
     }
   };
 
+  const billTotals = useMemo(() => {
+    if (!billDetails) return { patientTotal: 0, paid: 0, balance: 0 };
+    const patientTotal = billDetails.lines
+      .filter((line) => line.status !== "VOIDED")
+      .reduce((sum, line) => sum + Number(line.patientAmount || 0), 0);
+    const paid = billDetails.payments
+      .filter((payment) => payment.status === "CONFIRMED")
+      .reduce((sum, payment) => sum + Number(payment.amount || 0), 0);
+    const fallbackTotal = Number(billDetails.patientAmount || 0);
+    const resolvedTotal = patientTotal > 0 ? patientTotal : fallbackTotal;
+    return {
+      patientTotal: resolvedTotal,
+      paid,
+      balance: Math.max(0, resolvedTotal - paid),
+    };
+  }, [billDetails]);
+
   return (
     <div className="space-y-5">
       <div className="flex items-center justify-between gap-3">
@@ -328,8 +447,8 @@ export function BillingPage() {
         <CardContent className="space-y-4">
           <div className="grid gap-3 md:grid-cols-3">
             <div className="space-y-2 md:col-span-2">
-              <Label>Search by patient, bill number, or visit number</Label>
-              <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Patient or bill search" />
+              <Label>Search by patient</Label>
+              <BillingPatientSearch value={selectedPatient} onChange={setSelectedPatient} />
             </div>
             <div className="space-y-2">
               <Label>Status</Label>
@@ -342,6 +461,10 @@ export function BillingPage() {
                 </SelectContent>
               </Select>
             </div>
+          </div>
+          <div className="space-y-2">
+            <Label>Search by bill number or visit number</Label>
+            <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Bill or visit search" />
           </div>
 
           <div className="space-y-2">
@@ -358,13 +481,13 @@ export function BillingPage() {
           {billDetails ? (
             <div className="space-y-4 rounded-md border p-3">
               <div className="flex flex-wrap items-center gap-2">
-                <Badge variant={billDetails.balance === "0.00" ? "default" : "secondary"}>{billDetails.status}</Badge>
+                <Badge variant={billTotals.balance === 0 ? "default" : "secondary"}>{billDetails.status}</Badge>
                 <span className="text-sm text-muted-foreground">{billDetails.billNo} · {billDetails.patientName}</span>
               </div>
               <div className="grid gap-2 text-sm md:grid-cols-3">
-                <p><span className="text-muted-foreground">Patient total:</span> {money(billDetails.patientAmount)}</p>
-                <p><span className="text-muted-foreground">Paid:</span> {money(billDetails.paidAmount)}</p>
-                <p><span className="text-muted-foreground">Balance:</span> {money(billDetails.balance)}</p>
+                <p><span className="text-muted-foreground">Patient total:</span> {money(billTotals.patientTotal)}</p>
+                <p><span className="text-muted-foreground">Paid:</span> {money(billTotals.paid)}</p>
+                <p><span className="text-muted-foreground">Balance:</span> {money(billTotals.balance)}</p>
               </div>
               <div className="space-y-2">
                 <h3 className="font-medium">Bill lines</h3>
