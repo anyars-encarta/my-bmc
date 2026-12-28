@@ -208,12 +208,12 @@ export const captureVisitCharge = async (visitId: string, actorUserId: string | 
     unitId: visit.currentUnitId,
   }).from(visit).where(eq(visit.id, visitId)).limit(1);
   if (!visitRow || visitRow.visitType === "INPATIENT") return;
+  const openBill = await ensureOpenBill(visitId, actorUserId);
   const [consultation] = await db.select({
     id: serviceItem.id,
     name: serviceItem.name,
   }).from(serviceItem).where(and(eq(serviceItem.active, true), eq(serviceItem.category, "CONSULTATION"))).orderBy(asc(serviceItem.name)).limit(1);
   if (!consultation) return;
-  const openBill = await ensureOpenBill(visitId, actorUserId);
   const unitPrice = await resolvePrice(openBill.priceListId, consultation.id, visitRow.visitDate);
   const inserted = await insertLine({
     billId: openBill.id,

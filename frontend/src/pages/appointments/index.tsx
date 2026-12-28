@@ -2,6 +2,7 @@ import { CalendarDays, ChevronLeft, ChevronRight, Clock3, Plus, RefreshCw, UserR
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import PageLoader from "@/components/PageLoader";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -208,6 +209,7 @@ export function AppointmentsPage() {
   const [rescheduleSlotsLoading, setRescheduleSlotsLoading] = useState(false);
   const [rescheduleSlotsError, setRescheduleSlotsError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [activeAction, setActiveAction] = useState<string | null>(null);
   const scheduleSelectionRef = useRef({ weekStart, unitId, statusFilter });
   scheduleSelectionRef.current = { weekStart, unitId, statusFilter };
   const referencesRef = useRef(references);
@@ -421,6 +423,7 @@ export function AppointmentsPage() {
       return;
     }
     setBusy(true);
+    setActiveAction("book-appointment");
     try {
       const booking = bookingMode === "slot"
         ? { patientId: patientChoice.id, slotId: selectedSlotId, appointmentType, bookedVia, reason: reason || null }
@@ -448,12 +451,14 @@ export function AppointmentsPage() {
       toast.error(errorMessage(error, "Appointment could not be booked."));
     } finally {
       setBusy(false);
+      setActiveAction(null);
     }
   };
 
   const cancelAppointment = async (record: AppointmentRecord) => {
     const cancellationReason = window.prompt("Reason for cancellation");
     if (!cancellationReason?.trim()) return;
+    setActiveAction(`cancel-${record.id}`);
     try {
       await appointmentRequest(`appointments/${record.id}/cancel`, {
         method: "POST",
@@ -463,10 +468,13 @@ export function AppointmentsPage() {
       await Promise.all([loadSchedule(), loadRescheduleSlots(unitId)]);
     } catch (error) {
       toast.error(errorMessage(error, "Appointment could not be cancelled."));
+    } finally {
+      setActiveAction(null);
     }
   };
 
   const checkIn = async (record: AppointmentRecord) => {
+    setActiveAction(`checkin-${record.id}`);
     try {
       const { data } = await appointmentRequest<{ visit_no: string; ticket_no: string; stage: string }>(
         `appointments/${record.id}/check-in`, { method: "POST" },
@@ -475,6 +483,8 @@ export function AppointmentsPage() {
       await loadSchedule();
     } catch (error) {
       toast.error(errorMessage(error, "Patient could not be checked in."));
+    } finally {
+      setActiveAction(null);
     }
   };
 
@@ -490,6 +500,7 @@ export function AppointmentsPage() {
     }
     const changeReason = window.prompt("Reason for rescheduling");
     if (!changeReason?.trim()) return;
+    setActiveAction(`reschedule-${record.id}`);
     try {
       await appointmentRequest(`appointments/${record.id}/reschedule`, {
         method: "POST",
@@ -500,16 +511,21 @@ export function AppointmentsPage() {
       await Promise.all([loadSchedule(), loadRescheduleSlots(unitId)]);
     } catch (error) {
       toast.error(errorMessage(error, "Appointment could not be rescheduled."));
+    } finally {
+      setActiveAction(null);
     }
   };
 
   const completeAppointment = async (record: AppointmentRecord) => {
+    setActiveAction(`complete-${record.id}`);
     try {
       await appointmentRequest(`appointments/${record.id}/complete`, { method: "POST" });
       toast.success("Appointment completed.");
       await loadSchedule();
     } catch (error) {
       toast.error(errorMessage(error, "Appointment could not be completed."));
+    } finally {
+      setActiveAction(null);
     }
   };
 
@@ -538,6 +554,7 @@ export function AppointmentsPage() {
     }
     const { editingId, ...fields } = templateForm;
     setBusy(true);
+    setActiveAction("save-template");
     try {
       await appointmentRequest(
         editingId ? `clinic-session-templates/${editingId}` : "clinic-session-templates",
@@ -562,6 +579,7 @@ export function AppointmentsPage() {
       toast.error(errorMessage(error, "Clinic session could not be saved."));
     } finally {
       setBusy(false);
+      setActiveAction(null);
     }
   };
 
@@ -575,8 +593,18 @@ export function AppointmentsPage() {
           <h1 className="text-2xl font-semibold">Appointments</h1>
           <p className="text-sm text-muted-foreground">Book appointments from roster-backed slots or set a time directly, check in patients and manage clinic sessions.</p>
         </div>
-        <Button type="button" variant="outline" onClick={() => void refresh()}>
-          <RefreshCw aria-hidden="true" className="mr-2 size-4" /> Refresh
+        <Button
+          type="button"
+          variant="outline"
+          disabled={activeAction === "refresh"}
+          onClick={() => {
+            setActiveAction("refresh");
+            void refresh()
+              .catch((error: unknown) => toast.error(errorMessage(error, "Appointments could not be refreshed.")))
+              .finally(() => setActiveAction(null));
+          }}
+        >
+          {activeAction === "refresh" ? <span className="inline-flex items-center gap-2"><PageLoader inline />Refreshing…</span> : <><RefreshCw aria-hidden="true" className="mr-2 size-4" /> Refresh</>}
         </Button>
       </div>
 
@@ -719,7 +747,7 @@ export function AppointmentsPage() {
                 (bookingMode === "direct" && (!unitId || !directStartAt || !directDurationMinutes))}
                 className="cursor-pointer"
                 onClick={() => void createAppointment()}>
-                <Plus aria-hidden="true" className="mr-2 size-4" /> Book appointment
+                {activeAction === "book-appointment" ? <span className="inline-flex items-center gap-2"><PageLoader inline />Booking…</span> : <><Plus aria-hidden="true" className="mr-2 size-4" /> Book appointment</>}
               </Button>
             </div>
           </div>
@@ -743,7 +771,19 @@ export function AppointmentsPage() {
           {rescheduleSlotsError ? (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 p-3">
               <p className="text-sm text-destructive">{rescheduleSlotsError}</p>
-              <Button type="button" size="sm" variant="outline" disabled={rescheduleSlotsLoading} className="cursor-pointer" onClick={() => void loadRescheduleSlots(unitId)}>Retry destination slots</Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={rescheduleSlotsLoading || activeAction === "retry-destination-slots"}
+                className="cursor-pointer"
+                onClick={() => {
+                  setActiveAction("retry-destination-slots");
+                  void loadRescheduleSlots(unitId).finally(() => setActiveAction(null));
+                }}
+              >
+                {activeAction === "retry-destination-slots" ? <span className="inline-flex items-center gap-2"><PageLoader inline />Retrying…</span> : "Retry destination slots"}
+              </Button>
             </div>
           ) : null}
           {!scheduleLoading && scheduleIsCurrent && dateAppointments.length === 0 ? <p className="text-sm text-muted-foreground">No appointments for this date.</p> : null}
@@ -759,7 +799,9 @@ export function AppointmentsPage() {
                 <Badge variant={record.status === "BOOKED" ? "secondary" : "outline"}>{record.status.replaceAll("_", " ")}</Badge>
                 {["BOOKED", "CONFIRMED"].includes(record.status) ? (
                   <>
-                    <Button size="sm" className="cursor-pointer" onClick={() => void checkIn(record)}>Check in</Button>
+                    <Button size="sm" className="cursor-pointer" disabled={activeAction === `checkin-${record.id}`} onClick={() => void checkIn(record)}>
+                      {activeAction === `checkin-${record.id}` ? <span className="inline-flex items-center gap-2"><PageLoader inline />Checking in…</span> : "Check in"}
+                    </Button>
                     <div className="min-w-52">
                       <SearchableSelect
                         options={rescheduleSlotOptions}
@@ -770,11 +812,25 @@ export function AppointmentsPage() {
                         searchPlaceholder="Search available times…"
                       />
                     </div>
-                    <Button size="sm" variant="outline" className="cursor-pointer" disabled={!rescheduleSlotIds[record.id] || rescheduleSlotsLoading || rescheduleSlotsUnitId !== unitId} onClick={() => void reschedule(record)}>Reschedule</Button>
-                    <Button size="sm" variant="outline" onClick={() => void cancelAppointment(record)}>Cancel</Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="cursor-pointer"
+                      disabled={!rescheduleSlotIds[record.id] || rescheduleSlotsLoading || rescheduleSlotsUnitId !== unitId || activeAction === `reschedule-${record.id}`}
+                      onClick={() => void reschedule(record)}
+                    >
+                      {activeAction === `reschedule-${record.id}` ? <span className="inline-flex items-center gap-2"><PageLoader inline />Rescheduling…</span> : "Reschedule"}
+                    </Button>
+                    <Button size="sm" variant="outline" disabled={activeAction === `cancel-${record.id}`} onClick={() => void cancelAppointment(record)}>
+                      {activeAction === `cancel-${record.id}` ? <span className="inline-flex items-center gap-2"><PageLoader inline />Cancelling…</span> : "Cancel"}
+                    </Button>
                   </>
                 ) : null}
-                {["CHECKED_IN", "IN_PROGRESS"].includes(record.status) ? <Button size="sm" onClick={() => void completeAppointment(record)}>Complete</Button> : null}
+                {["CHECKED_IN", "IN_PROGRESS"].includes(record.status) ? (
+                  <Button size="sm" disabled={activeAction === `complete-${record.id}`} onClick={() => void completeAppointment(record)}>
+                    {activeAction === `complete-${record.id}` ? <span className="inline-flex items-center gap-2"><PageLoader inline />Completing…</span> : "Complete"}
+                  </Button>
+                ) : null}
               </div>
             </div>
           ))}
@@ -812,7 +868,9 @@ export function AppointmentsPage() {
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={templateForm.active} onChange={(event) => setTemplateForm({ ...templateForm, active: event.target.checked })} /> Active</label>
           </div>
           <div className="flex gap-2">
-            <Button disabled={busy} onClick={() => void saveTemplate()}>{templateForm.editingId ? "Save session" : "Add session"}</Button>
+            <Button disabled={busy} onClick={() => void saveTemplate()}>
+              {activeAction === "save-template" ? <span className="inline-flex items-center gap-2"><PageLoader inline />Saving…</span> : templateForm.editingId ? "Save session" : "Add session"}
+            </Button>
             {templateForm.editingId ? <Button variant="outline" onClick={() => setTemplateForm((current) => ({ ...current, editingId: "" }))}>Stop editing</Button> : null}
           </div>
           <div className="space-y-2">
@@ -823,7 +881,7 @@ export function AppointmentsPage() {
               </div>
             ))}
           </div>
-          <div className="flex items-center gap-2 text-xs text-muted-foreground"><CalendarDays className="size-4" /> Future slots are generated only for rostered clinical staff. Public holidays are excluded.</div>
+          <div className="flex items-center gap-2 text-xs text-muted-foreground"><CalendarDays className="size-4" /> Future slots are generated only for rostered clinical staff.</div>
         </CardContent>
       </Card>
     </div>

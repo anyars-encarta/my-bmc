@@ -835,15 +835,6 @@ router.post("/appointments", requireAnyRole([...APPOINTMENT_WRITE_ROLES]), async
       if (input.scheduledStart <= new Date()) {
         throw validationError("Choose a future appointment time.", "APPOINTMENT_TIME_INVALID");
       }
-      const holidayResult = await db.execute(sql<{ holiday_date: string }>`
-        SELECT holiday_date
-        FROM public_holiday
-        WHERE holiday_date = ${input.scheduledStart}::date
-        LIMIT 1
-      `);
-      if (holidayResult.rows[0]) {
-        throw validationError("Appointments cannot be booked on public holidays.", "APPOINTMENT_HOLIDAY_BLOCKED");
-      }
       const scheduledEnd = new Date(input.scheduledStart.getTime() + input.durationMinutes * 60_000);
       const result = await db.execute(sql`
         WITH provider_lock AS (
@@ -894,11 +885,6 @@ router.post("/appointments", requireAnyRole([...APPOINTMENT_WRITE_ROLES]), async
             ${input.scheduledStart}, ${scheduledEnd}, 1, 1, 'OPEN'
           FROM provider_gate
           WHERE NOT EXISTS (SELECT 1 FROM reusable_slot)
-          AND NOT EXISTS (
-            SELECT 1
-            FROM public_holiday h
-            WHERE h.holiday_date = ${input.scheduledStart}::date
-          )
           RETURNING id, org_unit_id, provider_staff_id, starts_at, ends_at
         ),
         chosen_slot AS (
