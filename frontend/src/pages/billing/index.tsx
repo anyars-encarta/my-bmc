@@ -1,0 +1,489 @@
+import { AlertTriangle, Printer, RefreshCw, Wallet } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { toast } from "sonner";
+
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { SearchableSelect, type SearchableSelectOption } from "@/components/ui/searchable-select";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
+import { errorMessage, registryRequest, withQuery } from "@/lib/patients-api";
+
+type BillRow = {
+  id: string;
+  billNo: string;
+  status: string;
+  patientName: string;
+  visitNo: string | null;
+  patientAmount: string;
+  paidAmount: string;
+  balance: string;
+  createdAt: string;
+};
+type BillDetails = BillRow & {
+  lines: Array<{ id: string; description: string; quantity: string; unitPrice: string; patientAmount: string; status: string; priceFlag: string | null }>;
+  payments: Array<{ id: string; method: string; amount: string; status: string; receivedAt: string; providerStatus: string | null }>;
+  receipts: Array<{ id: string; receiptNo: string; issuedAt: string; printedCount: number }>;
+};
+type CashierSession = {
+  id: string;
+  tillCode: string;
+  status: string;
+  openingFloat: string;
+  expectedCash: string | null;
+  countedCash: string | null;
+  variance: string | null;
+  openedAt: string;
+};
+type PaymentGate = {
+  id: string;
+  orderNo: string;
+  orderedAt: string;
+  orderType: string;
+  priority: string;
+  patientName: string;
+  visitNo: string | null;
+};
+type MomoReconItem = {
+  entity_id: string;
+  occurred_at: string;
+  reason: string | null;
+  payload: Record<string, unknown> | null;
+};
+
+const money = (value: string | number | null | undefined) => {
+  const parsed = Number(value ?? 0);
+  return `GHS ${Number.isFinite(parsed) ? parsed.toFixed(2) : "0.00"}`;
+};
+
+export function BillingPage() {
+  const [query, setQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState("ALL");
+  const [bills, setBills] = useState<BillRow[]>([]);
+  const [selectedBillId, setSelectedBillId] = useState("");
+  const [billDetails, setBillDetails] = useState<BillDetails | null>(null);
+  const [session, setSession] = useState<CashierSession | null>(null);
+  const [gates, setGates] = useState<PaymentGate[]>([]);
+  const [momoRecon, setMomoRecon] = useState<MomoReconItem[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [paymentMethod, setPaymentMethod] = useState("CASH");
+  const [paymentAmount, setPaymentAmount] = useState("");
+  const [tenderedAmount, setTenderedAmount] = useState("");
+  const [momoPhone, setMomoPhone] = useState("");
+  const [openTillCode, setOpenTillCode] = useState("");
+  const [openingFloat, setOpeningFloat] = useState("0");
+  const [blindCount, setBlindCount] = useState("");
+  const [overrideReason, setOverrideReason] = useState("");
+  const [overrideOrderId, setOverrideOrderId] = useState("");
+
+  const billOptions = useMemo<SearchableSelectOption[]>(
+    () => bills.map((bill) => ({
+      value: bill.id,
+      label: `${bill.billNo} · ${bill.patientName}`,
+      keywords: `${bill.status} ${bill.visitNo ?? ""} ${bill.balance}`,
+    })),
+    [bills],
+  );
+
+  const refreshSessions = async () => {
+    const result = await registryRequest<CashierSession[]>(withQuery("cashier-sessions", { mine: true, status: "OPEN", limit: 1 }));
+    setSession(result.data[0] ?? null);
+  };
+  const refreshBills = async () => {
+    const result = await registryRequest<BillRow[]>(withQuery("bills", {
+      q: query || undefined,
+      status: statusFilter === "ALL" ? undefined : statusFilter,
+      limit: 80,
+    }));
+    setBills(result.data);
+    if (!selectedBillId && result.data[0]?.id) setSelectedBillId(result.data[0].id);
+  };
+  const refreshBillDetails = async (billId: string) => {
+    const result = await registryRequest<BillDetails>(`bills/${billId}`);
+    setBillDetails(result.data);
+  };
+  const refreshGates = async () => {
+    const result = await registryRequest<PaymentGate[]>("billing/payment-gates");
+    setGates(result.data);
+  };
+  const refreshMomoRecon = async () => {
+    const result = await registryRequest<MomoReconItem[]>("billing/momo-reconciliation");
+    setMomoRecon(result.data);
+  };
+  const refreshAll = async () => {
+    await Promise.all([refreshSessions(), refreshBills(), refreshGates(), refreshMomoRecon()]);
+    if (selectedBillId) await refreshBillDetails(selectedBillId);
+  };
+
+  useEffect(() => {
+    refreshAll().catch((error: unknown) => toast.error(errorMessage(error, "Billing data could not be loaded.")));
+  }, []);
+
+  useEffect(() => {
+    refreshBills().catch((error: unknown) => toast.error(errorMessage(error, "Bills could not be loaded.")));
+  }, [query, statusFilter]);
+
+  useEffect(() => {
+    if (!selectedBillId) {
+      setBillDetails(null);
+      return;
+    }
+    refreshBillDetails(selectedBillId).catch((error: unknown) => toast.error(errorMessage(error, "Bill details could not be loaded.")));
+  }, [selectedBillId]);
+
+  const openSession = async () => {
+    if (!openTillCode.trim()) {
+      toast.error("Enter a till code.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await registryRequest<CashierSession>("cashier-sessions", {
+        method: "POST",
+        body: { tillCode: openTillCode.trim(), openingFloat: Number(openingFloat || 0) },
+      });
+      toast.success("Cashier session opened.");
+      setOpenTillCode("");
+      setOpeningFloat("0");
+      await refreshSessions();
+    } catch (error) {
+      toast.error(errorMessage(error, "Cashier session could not be opened."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const closeSession = async () => {
+    if (!session) return;
+    if (blindCount === "") {
+      toast.error("Enter the blind count.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await registryRequest<CashierSession>(`cashier-sessions/${session.id}/close`, {
+        method: "POST",
+        body: { countedCash: Number(blindCount) },
+      });
+      toast.success("Cashier session closed.");
+      setBlindCount("");
+      await refreshSessions();
+      await refreshBills();
+    } catch (error) {
+      toast.error(errorMessage(error, "Cashier session could not be closed."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const takePayment = async () => {
+    if (!billDetails) return;
+    const amount = Number(paymentAmount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      toast.error("Enter a valid payment amount.");
+      return;
+    }
+    if (paymentMethod === "MOMO" && !momoPhone.trim()) {
+      toast.error("Enter the MoMo number.");
+      return;
+    }
+    if (paymentMethod === "CASH" && !session) {
+      toast.error("Open a cashier session before taking cash.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await registryRequest<{ payment: { id: string } }>(`bills/${billDetails.id}/payments`, {
+        method: "POST",
+        headers: { "Idempotency-Key": `ui-${crypto.randomUUID()}` },
+        body: {
+          method: paymentMethod,
+          amount,
+          tendered: paymentMethod === "CASH" ? Number(tenderedAmount || amount) : undefined,
+          momoPhone: paymentMethod === "MOMO" ? momoPhone.trim() : undefined,
+        },
+      });
+      toast.success(paymentMethod === "MOMO" ? "MoMo request submitted." : "Payment confirmed.");
+      setPaymentAmount("");
+      setTenderedAmount("");
+      setMomoPhone("");
+      await refreshBillDetails(billDetails.id);
+      await refreshBills();
+      await refreshGates();
+    } catch (error) {
+      toast.error(errorMessage(error, "Payment could not be recorded."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const reprintReceipt = async (receiptId: string) => {
+    try {
+      await registryRequest(`receipts/${receiptId}/reprint`, { method: "POST" });
+      window.open(`/api/v1/receipts/${receiptId}.pdf`, "_blank", "noopener,noreferrer");
+      if (billDetails) await refreshBillDetails(billDetails.id);
+    } catch (error) {
+      toast.error(errorMessage(error, "Receipt could not be reprinted."));
+    }
+  };
+
+  const overrideGate = async () => {
+    if (!overrideOrderId) {
+      toast.error("Select an order to override.");
+      return;
+    }
+    if (!overrideReason.trim() || overrideReason.trim().length < 3) {
+      toast.error("Enter a reason for the override.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await registryRequest(`orders/${overrideOrderId}/payment-override`, {
+        method: "POST",
+        body: { reason: overrideReason.trim() },
+      });
+      toast.success("Order payment gate overridden.");
+      setOverrideReason("");
+      setOverrideOrderId("");
+      await refreshGates();
+    } catch (error) {
+      toast.error(errorMessage(error, "Order override failed."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const resolveRecon = async (itemId: string) => {
+    setBusy(true);
+    try {
+      await registryRequest(`billing/momo-reconciliation/${encodeURIComponent(itemId)}/resolve`, {
+        method: "POST",
+        body: { note: "Reviewed and reconciled by billing officer." },
+      });
+      toast.success("Reconciliation item resolved.");
+      await refreshMomoRecon();
+    } catch (error) {
+      toast.error(errorMessage(error, "Could not resolve reconciliation item."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold">Billing & cashier</h1>
+          <p className="text-sm text-muted-foreground">Manage bills, payments (cash/MoMo), receipts and payment gates.</p>
+        </div>
+        <Button type="button" variant="outline" onClick={() => refreshAll().catch((error: unknown) => toast.error(errorMessage(error, "Refresh failed.")))}>
+          <RefreshCw className="mr-2 size-4" /> Refresh
+        </Button>
+      </div>
+
+      <Card>
+        <CardHeader><CardTitle className="flex items-center gap-2"><Wallet className="size-4" /> Cashier till</CardTitle></CardHeader>
+        <CardContent className="grid gap-3 md:grid-cols-2">
+          {!session ? (
+            <>
+              <div className="space-y-2">
+                <Label>Till code</Label>
+                <Input value={openTillCode} onChange={(event) => setOpenTillCode(event.target.value)} placeholder="Front desk till" />
+              </div>
+              <div className="space-y-2">
+                <Label>Opening float (GHS)</Label>
+                <Input type="number" min="0" step="0.01" value={openingFloat} onChange={(event) => setOpeningFloat(event.target.value)} />
+              </div>
+              <div className="md:col-span-2">
+                <Button type="button" disabled={busy} onClick={openSession}>Open cashier session</Button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="space-y-1">
+                <p className="text-sm text-muted-foreground">Current till</p>
+                <p className="font-medium">{session.tillCode}</p>
+              </div>
+              <div className="space-y-1">
+                <p className="text-sm text-muted-foreground">Opened</p>
+                <p className="font-medium">{new Date(session.openedAt).toLocaleString()}</p>
+              </div>
+              <div className="space-y-2">
+                <Label>Blind count (GHS)</Label>
+                <Input type="number" min="0" step="0.01" value={blindCount} onChange={(event) => setBlindCount(event.target.value)} />
+              </div>
+              <div className="md:col-span-2">
+                <Button type="button" variant="destructive" disabled={busy} onClick={closeSession}>Close session</Button>
+              </div>
+            </>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader><CardTitle>Bills</CardTitle></CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid gap-3 md:grid-cols-3">
+            <div className="space-y-2 md:col-span-2">
+              <Label>Search by patient, bill number, or visit number</Label>
+              <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Patient or bill search" />
+            </div>
+            <div className="space-y-2">
+              <Label>Status</Label>
+              <Select value={statusFilter} onValueChange={setStatusFilter}>
+                <SelectTrigger><SelectValue placeholder="Any status" /></SelectTrigger>
+                <SelectContent>
+                  {["ALL", "OPEN", "FINALISED", "PARTIALLY_PAID", "PAID"].map((item) => (
+                    <SelectItem key={item} value={item}>{item === "ALL" ? "Any status" : item}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <Label>Bill</Label>
+            <SearchableSelect
+              options={billOptions}
+              value={selectedBillId}
+              onValueChange={setSelectedBillId}
+              placeholder="Select a bill"
+              searchPlaceholder="Search bill or patient..."
+            />
+          </div>
+
+          {billDetails ? (
+            <div className="space-y-4 rounded-md border p-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge variant={billDetails.balance === "0.00" ? "default" : "secondary"}>{billDetails.status}</Badge>
+                <span className="text-sm text-muted-foreground">{billDetails.billNo} · {billDetails.patientName}</span>
+              </div>
+              <div className="grid gap-2 text-sm md:grid-cols-3">
+                <p><span className="text-muted-foreground">Patient total:</span> {money(billDetails.patientAmount)}</p>
+                <p><span className="text-muted-foreground">Paid:</span> {money(billDetails.paidAmount)}</p>
+                <p><span className="text-muted-foreground">Balance:</span> {money(billDetails.balance)}</p>
+              </div>
+              <div className="space-y-2">
+                <h3 className="font-medium">Bill lines</h3>
+                <div className="space-y-2 text-sm">
+                  {billDetails.lines.map((line) => (
+                    <div key={line.id} className="flex items-center justify-between rounded border px-3 py-2">
+                      <div>
+                        <p className="font-medium">{line.description}</p>
+                        <p className="text-muted-foreground">Qty {line.quantity} · Unit {money(line.unitPrice)} {line.priceFlag === "PRICE_MISSING" ? "· Price missing" : ""}</p>
+                      </div>
+                      <div className="text-right">
+                        <p>{money(line.patientAmount)}</p>
+                        <Badge variant={line.status === "PENDING" ? "destructive" : "secondary"}>{line.status}</Badge>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid gap-3 rounded border p-3 md:grid-cols-4">
+                <div className="space-y-2">
+                  <Label>Payment method</Label>
+                  <Select value={paymentMethod} onValueChange={setPaymentMethod}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {["CASH", "MOMO", "CARD", "BANK_TRANSFER", "CHEQUE"].map((method) => (
+                        <SelectItem key={method} value={method}>{method}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-2">
+                  <Label>Amount (GHS)</Label>
+                  <Input type="number" min="0" step="0.01" value={paymentAmount} onChange={(event) => setPaymentAmount(event.target.value)} />
+                </div>
+                {paymentMethod === "CASH" ? (
+                  <div className="space-y-2">
+                    <Label>Tendered (GHS)</Label>
+                    <Input type="number" min="0" step="0.01" value={tenderedAmount} onChange={(event) => setTenderedAmount(event.target.value)} />
+                  </div>
+                ) : null}
+                {paymentMethod === "MOMO" ? (
+                  <div className="space-y-2">
+                    <Label>MoMo number</Label>
+                    <Input value={momoPhone} onChange={(event) => setMomoPhone(event.target.value)} placeholder="024..." />
+                  </div>
+                ) : null}
+                <div className="md:col-span-4">
+                  <Button type="button" disabled={busy} onClick={takePayment}>Record payment</Button>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <h3 className="font-medium">Receipts</h3>
+                {billDetails.receipts.length === 0 ? <p className="text-sm text-muted-foreground">No receipts yet.</p> : (
+                  <div className="space-y-2">
+                    {billDetails.receipts.map((item) => (
+                      <div key={item.id} className="flex items-center justify-between rounded border px-3 py-2 text-sm">
+                        <p>{item.receiptNo} · printed {item.printedCount} time(s)</p>
+                        <Button type="button" size="sm" variant="outline" onClick={() => reprintReceipt(item.id)}>
+                          <Printer className="mr-2 size-4" /> Reprint
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">Select a bill to view details.</p>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader><CardTitle className="flex items-center gap-2"><AlertTriangle className="size-4" /> Payment-gated orders</CardTitle></CardHeader>
+        <CardContent className="space-y-3">
+          {gates.length === 0 ? <p className="text-sm text-muted-foreground">No orders are currently gated.</p> : (
+            <div className="space-y-2">
+              {gates.map((item) => (
+                <button
+                  type="button"
+                  key={item.id}
+                  className={`w-full rounded border px-3 py-2 text-left text-sm ${overrideOrderId === item.id ? "border-primary" : ""}`}
+                  onClick={() => setOverrideOrderId(item.id)}
+                >
+                  <p className="font-medium">{item.orderNo} · {item.patientName}</p>
+                  <p className="text-muted-foreground">{item.orderType} · {item.priority} · {item.visitNo ?? "No visit number"}</p>
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="space-y-2">
+            <Label>Override reason</Label>
+            <Textarea value={overrideReason} onChange={(event) => setOverrideReason(event.target.value)} placeholder="Reason for payment override" />
+          </div>
+          <Button type="button" variant="secondary" disabled={busy || !overrideOrderId} onClick={overrideGate}>
+            Override selected order
+          </Button>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader><CardTitle>MoMo reconciliation queue</CardTitle></CardHeader>
+        <CardContent className="space-y-2">
+          {momoRecon.length === 0 ? <p className="text-sm text-muted-foreground">No unmatched MoMo callbacks.</p> : momoRecon.map((item) => (
+            <div key={item.entity_id} className="flex items-center justify-between rounded border px-3 py-2 text-sm">
+              <div>
+                <p className="font-medium">{String(item.payload?.referenceId ?? item.payload?.externalId ?? "Unmatched callback")}</p>
+                <p className="text-muted-foreground">{new Date(item.occurred_at).toLocaleString()}</p>
+              </div>
+              <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => resolveRecon(item.entity_id)}>
+                Resolve
+              </Button>
+            </div>
+          ))}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+

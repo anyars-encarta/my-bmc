@@ -357,7 +357,7 @@ Sprint 6 jobs retry punch processing and interrupted approvals, auto-close overd
 | POST/GET | `/cashier-sessions` · `/:id/close` · `/:id/reconcile` | CS · AC | blind count |
 | POST/GET | `/deposits` · `/refunds` · `/refunds/:id/approve` | CS · AC | four-eyes |
 | POST/GET | `/waivers` · `/:id/decide` | BO · HA (tiered) | |
-| GET | `/billing/receivables?bucket` · `/billing/pending-price` | AC BO | work-queues |
+| GET | `/billing/receivables?bucket` · `/billing/pending-price` · `/billing/payment-gates` · `/billing/momo-reconciliation` | AC BO | work-queues + unmatched callback queue |
 | POST | `/orders/:id/payment-override` | CS BO UM | reason; audited |
 
 ### Insurance — Sprint 16

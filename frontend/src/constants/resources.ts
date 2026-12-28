@@ -5,6 +5,7 @@ import {
   ClipboardCheck,
   ClipboardList,
   Coins,
+  ReceiptText,
   Building2,
   CalendarDays,
   CalendarRange,
@@ -150,6 +151,14 @@ export const appResources: AppResource[] = [
     menuGroup: "Finance",
     label: "Services & Prices",
     icon: BadgeDollarSign,
+  },
+  {
+    name: "billing-cashier",
+    list: "/billing",
+    allowedRoles: ["super_admin", "hospital_admin", "cashier", "billing_officer", "accounts"],
+    menuGroup: "Finance",
+    label: "Billing & Cashier",
+    icon: ReceiptText,
   },
   {
     name: "patient-duplicates",

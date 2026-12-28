@@ -59,6 +59,7 @@ import { AppointmentsPage } from "./pages/appointments";
 import { QueueBoardPage } from "./pages/appointments/queue";
 import { PublicQueuePage } from "./pages/appointments/public-queue";
 import { ChargeMasterPage } from "./pages/charge-master";
+import { BillingPage } from "./pages/billing";
 import {
   InvestigationCreate,
   InvestigationEdit,
@@ -433,6 +434,7 @@ function App() {
                       </Route>
                       <Route path="queue-board" element={<WorkforceRoleGate allowedRoles={["super_admin", "hospital_admin", "unit_manager", "roster_officer", "registrar", "records_officer", "cashier", "billing_officer", "doctor", "nurse", "midwife"]}><QueueBoardPage /></WorkforceRoleGate>} />
                       <Route path="charge-master" element={<WorkforceRoleGate allowedRoles={["super_admin", "hospital_admin", "cashier", "billing_officer"]}><ChargeMasterPage /></WorkforceRoleGate>} />
+                      <Route path="billing" element={<WorkforceRoleGate allowedRoles={["super_admin", "hospital_admin", "cashier", "billing_officer", "accounts"]}><BillingPage /></WorkforceRoleGate>} />
                       <Route path="break-glass-review" element={<WorkforceRoleGate allowedRoles={BREAK_GLASS_REVIEW_READ_ROLES}><BreakGlassReviewPage /></WorkforceRoleGate>} />
                       <Route path="categories">
                         <Route index element={<CategoryList />} />

@@ -95,7 +95,8 @@ app.all("/api/auth/*splat", toNodeHandler(auth));
 app.use(express.json({
   limit: "1mb",
   verify: (req, _res, body) => {
-    if ((req as express.Request).originalUrl.split("?")[0] === "/public/hosting-renewal/webhook") {
+    const url = (req as express.Request).originalUrl.split("?")[0];
+    if (url === "/public/hosting-renewal/webhook" || url === "/api/v1/integrations/momo/callback") {
       (req as express.Request & { rawBody?: Buffer }).rawBody = Buffer.from(body);
     }
   },

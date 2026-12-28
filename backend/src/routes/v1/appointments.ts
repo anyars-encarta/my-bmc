@@ -29,6 +29,7 @@ import { requireAnyRole } from "../../lib/platform.js";
 import { assertChartAccess, findActiveBreakGlassPatientIds, patientActor } from "../../lib/patientAccess.js";
 import { resolvePatientUnitScope } from "../../lib/patientHttp.js";
 import { resolvePatientAccessLevel } from "../../lib/patientRules.js";
+import { captureVisitCharge } from "../../lib/billingCore.js";
 
 const router = Router();
 const DAY_MS = 24 * 60 * 60_000;
@@ -1238,6 +1239,7 @@ router.post("/appointments/:id/check-in", requireAnyRole([...APPOINTMENT_WRITE_R
     `);
     const opened = result.rows[0] as { visit_id: string; visit_no: string; ticket_no: string; stage: string } | undefined;
     if (!opened) throw conflict("This appointment is not ready to check in.", "APPOINTMENT_CHECK_IN_NOT_ALLOWED");
+    await captureVisitCharge(opened.visit_id, req.user?.id ?? null);
     res.json({ data: opened });
   } catch (error) {
     next(error);
@@ -1378,6 +1380,8 @@ router.post("/visits", requireAnyRole([...APPOINTMENT_WRITE_ROLES]), async (req,
       SELECT v.id AS visit_id, v.visit_no, t.ticket_no, t.stage
         FROM new_visit v CROSS JOIN ticket t
     `);
+    const opened = result.rows[0] as { visit_id?: string } | undefined;
+    if (opened?.visit_id) await captureVisitCharge(opened.visit_id, req.user?.id ?? null);
     res.status(201).json({ data: result.rows[0] });
   } catch (error) {
     next(error);

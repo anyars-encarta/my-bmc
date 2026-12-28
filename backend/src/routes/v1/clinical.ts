@@ -44,6 +44,7 @@ import { assertChartAccess, patientActor } from "../../lib/patientAccess.js";
 import { parsePresent } from "../../lib/patientHttp.js";
 import { requireAnyRole } from "../../lib/platform.js";
 import { resolveManagedUnitIds } from "../../lib/unitAccess.js";
+import { captureOrderCharge, voidOrderCharge } from "../../lib/billingCore.js";
 
 const router = Router();
 
@@ -1692,6 +1693,7 @@ router.post("/encounters/:id/orders", requireAnyRole(DOCTORS), async (req, res, 
       orderedByStaffId: clinician.id,
     }).returning();
     if (!created) throw new Error("Clinical order was not created.");
+    await captureOrderCharge(created.id, req.user?.id ?? null);
     await auditSafetyOverrides(req, record.patientId, encounterId, record.orgUnitId, alerts, safetyReasons);
     await writeAudit(req, {
       action: "CREATE", entityType: "clinical_order", entityId: created.id,
@@ -1741,6 +1743,7 @@ router.post("/orders/:id/cancel", requireAnyRole(DOCTORS), async (req, res, next
     `);
     const [updated] = await db.select().from(clinicalOrder).where(eq(clinicalOrder.id, orderId)).limit(1);
     if (!updated || updated.status !== "CANCELLED") throw conflict("The order has already changed.", "ORDER_STATE_CONFLICT");
+    await voidOrderCharge(orderId, payload.reason, req.user?.id ?? null);
     await writeAudit(req, {
       action: "STATUS_CHANGE", entityType: "clinical_order", entityId: orderId,
       patientId: current.patientId, orgUnitId: record.orgUnitId, reason: payload.reason,
@@ -2275,6 +2278,7 @@ router.post("/encounters/:id/prescriptions", requireAnyRole(DOCTORS), async (req
     `);
     const [created] = await db.select().from(prescription).where(eq(prescription.id, prescriptionId)).limit(1);
     if (!created) throw new Error("Prescription was not created.");
+    await captureOrderCharge(orderId, req.user?.id ?? null);
     await auditSafetyOverrides(req, record.patientId, encounterId, record.orgUnitId, alerts, reasons);
     await writeAudit(req, {
       action: "CREATE", entityType: "prescription", entityId: prescriptionId,
