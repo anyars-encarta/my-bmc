@@ -67,6 +67,41 @@ const money = (value: string | number | null | undefined) => {
   return `GHS ${Number.isFinite(parsed) ? parsed.toFixed(2) : "0.00"}`;
 };
 
+const openPrintPopup = () => {
+  const popup = window.open("", "_blank", "width=420,height=740");
+  if (!popup) {
+    toast.error("Allow pop-ups to print receipts.");
+    return null;
+  }
+  popup.opener = null;
+  popup.document.write("<!doctype html><html><body style='font-family:sans-serif;padding:16px'>Preparing receipt…</body></html>");
+  popup.document.close();
+  return popup;
+};
+
+const printReceiptPopup = async (receiptId: string, popup?: Window | null) => {
+  const target = popup ?? openPrintPopup();
+  if (!target) return;
+  try {
+    const response = await fetch(`/api/v1/receipts/${receiptId}.pdf`, {
+      credentials: "include",
+      headers: { Accept: "text/html" },
+    });
+    if (!response.ok) throw new Error("Receipt could not be loaded.");
+    const html = await response.text();
+    target.document.open();
+    target.document.write(html);
+    target.document.close();
+    window.setTimeout(() => {
+      target.focus();
+      target.print();
+    }, 120);
+  } catch (error) {
+    target.close();
+    toast.error(errorMessage(error, "Receipt could not be printed."));
+  }
+};
+
 function BillingPatientSearch({
   value,
   onChange,
@@ -296,9 +331,10 @@ export function BillingPage() {
       toast.error("Open a cashier session before taking cash.");
       return;
     }
+    const printWindow = paymentMethod === "MOMO" ? null : openPrintPopup();
     setBusy(true);
     try {
-      await registryRequest<{ payment: { id: string } }>(`bills/${billDetails.id}/payments`, {
+      const { data } = await registryRequest<{ payment: { id: string }; receipt?: { id: string } | null }>(`bills/${billDetails.id}/payments`, {
         method: "POST",
         headers: { "Idempotency-Key": `ui-${crypto.randomUUID()}` },
         body: {
@@ -309,6 +345,11 @@ export function BillingPage() {
         },
       });
       toast.success(paymentMethod === "MOMO" ? "MoMo request submitted." : "Payment confirmed.");
+      if (data.receipt?.id) {
+        await printReceiptPopup(data.receipt.id, printWindow);
+      } else if (printWindow) {
+        printWindow.close();
+      }
       setPaymentAmount("");
       setTenderedAmount("");
       setMomoPhone("");
@@ -316,6 +357,7 @@ export function BillingPage() {
       await refreshBills();
       await refreshGates();
     } catch (error) {
+      if (printWindow) printWindow.close();
       toast.error(errorMessage(error, "Payment could not be recorded."));
     } finally {
       setBusy(false);
@@ -323,11 +365,14 @@ export function BillingPage() {
   };
 
   const reprintReceipt = async (receiptId: string) => {
+    const printWindow = openPrintPopup();
+    if (!printWindow) return;
     try {
       await registryRequest(`receipts/${receiptId}/reprint`, { method: "POST" });
-      window.open(`/api/v1/receipts/${receiptId}.pdf`, "_blank", "noopener,noreferrer");
+      await printReceiptPopup(receiptId, printWindow);
       if (billDetails) await refreshBillDetails(billDetails.id);
     } catch (error) {
+      printWindow.close();
       toast.error(errorMessage(error, "Receipt could not be reprinted."));
     }
   };

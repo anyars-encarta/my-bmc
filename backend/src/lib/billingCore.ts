@@ -116,12 +116,6 @@ const recomputeBillTotals = async (billId: string) => {
         0,
         totals.gross_amount - totals.discount_amount - COALESCE(b.waiver_amount, 0) - COALESCE(b.insurer_amount, 0)
       ),
-      balance = GREATEST(
-        0,
-        (
-          totals.gross_amount - totals.discount_amount - COALESCE(b.waiver_amount, 0) - COALESCE(b.insurer_amount, 0)
-        ) - COALESCE(b.paid_amount, 0) - COALESCE(b.deposit_applied, 0)
-      ),
       status = CASE
         WHEN b.status = 'CANCELLED' THEN b.status
         WHEN (

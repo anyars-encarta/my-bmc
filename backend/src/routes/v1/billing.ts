@@ -97,7 +97,6 @@ const recomputeBillStatus = async (billId: string) => {
     UPDATE bill b
     SET
       patient_amount = GREATEST(0, b.gross_amount - b.discount_amount - b.waiver_amount - b.insurer_amount),
-      balance = GREATEST(0, (b.gross_amount - b.discount_amount - b.waiver_amount - b.insurer_amount) - b.paid_amount - b.deposit_applied),
       status = CASE
         WHEN b.status = 'CANCELLED' THEN b.status
         WHEN (b.gross_amount - b.discount_amount - b.waiver_amount - b.insurer_amount) <= 0 THEN 'PAID'
@@ -129,12 +128,14 @@ const confirmPayment = async (paymentId: string, actorUserId: string | null, inc
       SET paid_amount = b.paid_amount + confirmed.amount
       FROM confirmed
       WHERE b.id = confirmed.bill_id
+        AND (COALESCE(b.paid_amount, 0) + COALESCE(b.deposit_applied, 0) + confirmed.amount) <= COALESCE(b.patient_amount, 0)
       RETURNING b.id
     ),
     ledger_entry AS (
       INSERT INTO cashier_ledger (cashier_session_id, entry_type, method, amount, ref_type, ref_id, created_by)
       SELECT confirmed.cashier_session_id, 'PAYMENT_IN', confirmed.method, confirmed.amount, 'patient_payment', confirmed.id, ${actorUserId}
       FROM confirmed
+      INNER JOIN bill_update ON bill_update.id = confirmed.bill_id
       WHERE ${includeCashierLedger} = true
       RETURNING id
     ),
@@ -142,22 +143,69 @@ const confirmPayment = async (paymentId: string, actorUserId: string | null, inc
       INSERT INTO receipt (receipt_no, patient_payment_id, bill_id)
       SELECT ${receiptNo}, confirmed.id, confirmed.bill_id
       FROM confirmed
+      INNER JOIN bill_update ON bill_update.id = confirmed.bill_id
       ON CONFLICT (patient_payment_id) DO NOTHING
       RETURNING id
     )
     SELECT confirmed.id AS payment_id FROM confirmed
+    INNER JOIN bill_update ON bill_update.id = confirmed.bill_id
   `);
   const changed = updates.rows[0];
   if (!changed) {
-    const [existing] = await db.select().from(patientPayment).where(eq(patientPayment.id, paymentId)).limit(1);
-    if (!existing) throw notFound("Payment not found.", "PAYMENT_NOT_FOUND");
-    return existing;
+    await db.update(patientPayment).set({
+      status: "FAILED",
+      providerStatus: "OVERPAYMENT_BLOCKED",
+      providerCheckedAt: new Date(),
+    }).where(eq(patientPayment.id, paymentId));
+    throw conflict("Payment exceeds the bill balance and cannot be confirmed.", "BILL_OVERPAYMENT_NOT_ALLOWED");
   }
   await recomputeBillStatus(payment.billId);
   await clearPayBeforeServiceOrders(payment.billId, actorUserId);
   const [confirmed] = await db.select().from(patientPayment).where(eq(patientPayment.id, paymentId)).limit(1);
   if (!confirmed) throw new Error("Payment confirmation failed.");
   return confirmed;
+};
+
+const outstandingBalance = (record: {
+  patientAmount: string | number | null;
+  paidAmount: string | number | null;
+  depositApplied: string | number | null;
+}) => {
+  const patientAmount = Number(record.patientAmount ?? 0);
+  const paidAmount = Number(record.paidAmount ?? 0);
+  const depositApplied = Number(record.depositApplied ?? 0);
+  return Math.max(0, patientAmount - paidAmount - depositApplied);
+};
+
+const assertNotOverpaying = (
+  amount: number,
+  billRecord: {
+    patientAmount: string | number | null;
+    paidAmount: string | number | null;
+    depositApplied: string | number | null;
+  },
+) => {
+  const remaining = outstandingBalance(billRecord);
+  if (remaining <= 0) {
+    throw conflict("This bill is already fully paid.", "BILL_ALREADY_PAID");
+  }
+  if (amount > remaining + 0.000001) {
+    throw conflict(`Payment exceeds the remaining balance (${remaining.toFixed(2)}).`, "BILL_OVERPAYMENT_NOT_ALLOWED");
+  }
+};
+
+const confirmPaymentWithOverpayGuard = async (
+  paymentId: string,
+  actorUserId: string | null,
+  includeCashierLedger: boolean,
+) => {
+  try {
+    return await confirmPayment(paymentId, actorUserId, includeCashierLedger);
+  } catch (error) {
+    const [existing] = await db.select().from(patientPayment).where(eq(patientPayment.id, paymentId)).limit(1);
+    if (!existing) throw notFound("Payment not found.", "PAYMENT_NOT_FOUND");
+    throw error;
+  }
 };
 
 const paymentPayloadSchema = z.object({
@@ -403,6 +451,11 @@ router.post("/bills/:id/payments", requireAnyRole(BILLING_WRITE), async (req, re
     }
     const amount = normalizeAmount(payload.amount);
     if (amount <= 0) throw validationError("Payment amount must be greater than zero.", "PAYMENT_AMOUNT_INVALID");
+    assertNotOverpaying(amount, {
+      patientAmount: summary.bill.patientAmount,
+      paidAmount: summary.bill.paidAmount,
+      depositApplied: summary.bill.depositApplied,
+    });
     const [existing] = await db.select().from(patientPayment).where(eq(patientPayment.idempotencyKey, idempotencyKey)).limit(1);
     if (existing) {
       const [existingReceipt] = await db.select().from(receipt).where(eq(receipt.patientPaymentId, existing.id)).limit(1);
@@ -428,7 +481,7 @@ router.post("/bills/:id/payments", requireAnyRole(BILLING_WRITE), async (req, re
         receivedBy: req.user.id,
       }).returning();
       if (!created) throw new Error("Cash payment could not be recorded.");
-      const confirmed = await confirmPayment(created.id, req.user.id, true);
+      const confirmed = await confirmPaymentWithOverpayGuard(created.id, req.user.id, true);
       const [issuedReceipt] = await db.select().from(receipt).where(eq(receipt.patientPaymentId, confirmed.id)).limit(1);
       res.status(201).json({ data: { payment: confirmed, receipt: issuedReceipt ?? null } });
       return;
@@ -469,7 +522,7 @@ router.post("/bills/:id/payments", requireAnyRole(BILLING_WRITE), async (req, re
       receivedBy: req.user.id,
     }).returning();
     if (!created) throw new Error("Payment could not be recorded.");
-    const confirmed = await confirmPayment(created.id, req.user.id, false);
+    const confirmed = await confirmPaymentWithOverpayGuard(created.id, req.user.id, false);
     const [issuedReceipt] = await db.select().from(receipt).where(eq(receipt.patientPaymentId, confirmed.id)).limit(1);
     res.status(201).json({ data: { payment: confirmed, receipt: issuedReceipt ?? null } });
   } catch (error) {
@@ -520,7 +573,7 @@ router.get("/payments/:id", requireAnyRole(BILLING_READ), async (req, res, next)
         providerCheckedAt: new Date(),
       }).where(eq(patientPayment.id, id)).returning();
       if (polled.providerStatus === "SUCCESSFUL") {
-        const confirmed = await confirmPayment(id, req.user?.id ?? null, false);
+        const confirmed = await confirmPaymentWithOverpayGuard(id, req.user?.id ?? null, false);
         const [issuedReceipt] = await db.select().from(receipt).where(eq(receipt.patientPaymentId, confirmed.id)).limit(1);
         res.json({ data: { ...confirmed, receipt: issuedReceipt ?? null } });
         return;
@@ -577,7 +630,7 @@ router.post("/integrations/momo/callback", async (req, res, next) => {
       ...(payload.referenceId ? { momoReferenceId: payload.referenceId } : {}),
     }).where(eq(patientPayment.id, paymentId));
     if (status === "SUCCESSFUL") {
-      const confirmed = await confirmPayment(paymentId, null, false);
+      const confirmed = await confirmPaymentWithOverpayGuard(paymentId, null, false);
       res.json({ data: { accepted: true, matched: true, paymentId: confirmed.id, status: confirmed.status } });
       return;
     }
@@ -991,7 +1044,7 @@ router.post("/deposits", requireAnyRole(["super_admin", "hospital_admin", "cashi
       receivedBy: req.user.id,
     }).returning();
     if (!payment) throw new Error("Deposit payment could not be recorded.");
-    const confirmed = await confirmPayment(payment.id, req.user.id, false);
+    const confirmed = await confirmPaymentWithOverpayGuard(payment.id, req.user.id, false);
     const [created] = await db.insert(patientDeposit).values({
       patientId: payload.patientId,
       admissionId: payload.admissionId,
