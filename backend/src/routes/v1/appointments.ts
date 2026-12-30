@@ -8,6 +8,7 @@ import {
   appointment,
   appointmentRebookTask,
   appointmentSlot,
+  bill,
   auditLog,
   clinicSessionTemplate,
   encounter,
@@ -250,6 +251,7 @@ const templateSchema = templateBaseSchema.refine((value) => value.endTime > valu
 const templatePatchSchema = templateBaseSchema.partial();
 const bookBaseSchema = z.object({
   patientId: uuid,
+  serviceItemId: uuid,
   appointmentType: z.enum(appointmentTypes).default("NEW"),
   reason: optionalText(300),
   bookedVia: z.enum(bookedViaTypes).default("FRONT_DESK"),
@@ -276,6 +278,7 @@ const rescheduleSchema = z.object({
 const walkInSchema = z.object({
   patientId: uuid,
   orgUnitId: uuid,
+  serviceItemId: uuid.nullish().transform((value) => value ?? null),
   visitType: z.enum(["OPD", "EMERGENCY"] as const).default("OPD"),
   payerType: z.enum(payerTypes).default("CASH"),
   reason: optionalText(300),
@@ -342,7 +345,7 @@ const priceRangesOverlap = (
 
 router.get("/appointment-references", requireAnyRole([...APPOINTMENT_READ_ROLES]), async (_req, res, next) => {
   try {
-    const [units, providers, services] = await Promise.all([
+    const [units, providers, consultationServices, visitServices] = await Promise.all([
       db.select({ id: orgUnit.id, code: orgUnit.code, name: orgUnit.name })
         .from(orgUnit).where(and(eq(orgUnit.active, true), eq(orgUnit.isClinical, true))).orderBy(asc(orgUnit.name)),
       db.select({
@@ -353,6 +356,8 @@ router.get("/appointment-references", requireAnyRole([...APPOINTMENT_READ_ROLES]
       }).from(staff).where(and(eq(staff.status, "active"), eq(staff.staffCategory, "CLINICAL"))).orderBy(asc(staff.lastName), asc(staff.firstName)),
       db.select({ id: serviceItem.id, code: serviceItem.code, name: serviceItem.name })
         .from(serviceItem).where(and(eq(serviceItem.active, true), eq(serviceItem.category, "CONSULTATION"))).orderBy(asc(serviceItem.name)),
+      db.select({ id: serviceItem.id, code: serviceItem.code, name: serviceItem.name, category: serviceItem.category })
+        .from(serviceItem).where(and(eq(serviceItem.active, true), eq(serviceItem.isBillable, true))).orderBy(asc(serviceItem.name)),
     ]);
     const managedIds = await scopedUnitIds(_req);
     const visibleUnits = managedIds === null ? units : units.filter((unit) => managedIds.includes(unit.id));
@@ -362,7 +367,8 @@ router.get("/appointment-references", requireAnyRole([...APPOINTMENT_READ_ROLES]
         providers: providers.map(({ id, employeeId, firstName, lastName }) => ({
           id, employeeId, name: `${firstName} ${lastName}`,
         })),
-        consultationServices: services,
+        consultationServices,
+        visitServices,
       },
     });
   } catch (error) {
@@ -766,10 +772,13 @@ router.get("/appointments", requireAnyRole([...APPOINTMENT_READ_ROLES]), async (
       providerFirstName: staff.firstName,
       providerLastName: staff.lastName,
       providerEmployeeId: staff.employeeId,
+      serviceName: serviceItem.name,
+      serviceCode: serviceItem.code,
     }).from(appointment)
       .innerJoin(patient, eq(patient.id, appointment.patientId))
       .innerJoin(orgUnit, eq(orgUnit.id, appointment.orgUnitId))
       .leftJoin(staff, eq(staff.id, appointment.providerStaffId))
+      .leftJoin(serviceItem, eq(serviceItem.id, appointment.serviceItemId))
       .where(and(...conditions))
       .orderBy(asc(appointment.scheduledStart))
       .limit(limit).offset((page - 1) * limit);
@@ -788,6 +797,8 @@ router.get("/appointments", requireAnyRole([...APPOINTMENT_READ_ROLES]), async (
           scheduledEnd: record.scheduledEnd,
           status: record.status,
           unitName: details.unitName,
+          serviceName: details.serviceName,
+          serviceCode: details.serviceCode,
         };
         if (restricted) return safeAppointment;
         return {
@@ -796,6 +807,7 @@ router.get("/appointments", requireAnyRole([...APPOINTMENT_READ_ROLES]), async (
           providerEmployeeId: details.providerEmployeeId,
           appointmentType: record.appointmentType,
           reason: record.reason,
+          serviceItemId: record.serviceItemId,
         };
       }),
     });
@@ -828,6 +840,14 @@ router.post("/appointments", requireAnyRole([...APPOINTMENT_WRITE_ROLES]), async
     }])).has(person.id)) {
       throw forbidden("You do not have access to book this patient.", "PATIENT_ACCESS_REQUIRED");
     }
+    const [selectedService] = await db.select({
+      id: serviceItem.id,
+    }).from(serviceItem).where(and(
+      eq(serviceItem.id, input.serviceItemId),
+      eq(serviceItem.active, true),
+      eq(serviceItem.isBillable, true),
+    )).limit(1);
+    if (!selectedService) throw validationError("Choose an active billable service.", "APPOINTMENT_SERVICE_INVALID");
     if ("orgUnitId" in input) {
       await checkUnitAccess(req, input.orgUnitId);
       await assertClinicUnit(input.orgUnitId);
@@ -895,15 +915,16 @@ router.post("/appointments", requireAnyRole([...APPOINTMENT_WRITE_ROLES]), async
         )
         INSERT INTO appointment (
           patient_id, slot_id, org_unit_id, provider_staff_id, appointment_type,
-          scheduled_start, scheduled_end, status, reason, booked_via, booked_by
+          scheduled_start, scheduled_end, status, reason, service_item_id, booked_via, booked_by
         )
         SELECT ${input.patientId}::uuid, chosen_slot.id, chosen_slot.org_unit_id, chosen_slot.provider_staff_id,
           ${input.appointmentType}, chosen_slot.starts_at, chosen_slot.ends_at, 'BOOKED',
-          ${input.reason}, ${input.bookedVia}, ${req.user?.id ?? "system"}
+          ${input.reason}, ${input.serviceItemId}::uuid, ${input.bookedVia}, ${req.user?.id ?? "system"}
         FROM chosen_slot
         RETURNING id, patient_id AS "patientId", slot_id AS "slotId", org_unit_id AS "orgUnitId",
           provider_staff_id AS "providerStaffId", appointment_type AS "appointmentType",
           scheduled_start AS "scheduledStart", scheduled_end AS "scheduledEnd", status, reason,
+          service_item_id AS "serviceItemId",
           booked_via AS "bookedVia", booked_by AS "bookedBy",
           cancelled_reason AS "cancelledReason", rescheduled_from_id AS "rescheduledFromId",
           reminder_sent_at AS "reminderSentAt", checked_in_at AS "checkedInAt", visit_id AS "visitId"
@@ -960,11 +981,11 @@ router.post("/appointments", requireAnyRole([...APPOINTMENT_WRITE_ROLES]), async
       )
       INSERT INTO appointment (
         patient_id, slot_id, org_unit_id, provider_staff_id, appointment_type,
-        scheduled_start, scheduled_end, status, reason, booked_via, booked_by
+        scheduled_start, scheduled_end, status, reason, service_item_id, booked_via, booked_by
       )
       SELECT ${input.patientId}::uuid, claimed.id, claimed.org_unit_id, claimed.provider_staff_id,
              ${input.appointmentType}, claimed.starts_at, claimed.ends_at, 'BOOKED',
-             ${input.reason}, ${input.bookedVia}, ${req.user?.id ?? "system"}
+             ${input.reason}, ${input.serviceItemId}::uuid, ${input.bookedVia}, ${req.user?.id ?? "system"}
         FROM claimed
       RETURNING id,
                 patient_id AS "patientId",
@@ -976,6 +997,7 @@ router.post("/appointments", requireAnyRole([...APPOINTMENT_WRITE_ROLES]), async
                 scheduled_end AS "scheduledEnd",
                 status,
                 reason,
+                service_item_id AS "serviceItemId",
                 booked_via AS "bookedVia",
                 booked_by AS "bookedBy",
                 cancelled_reason AS "cancelledReason",
@@ -1116,7 +1138,7 @@ router.post("/appointments/:id/reschedule", requireAnyRole([...APPOINTMENT_WRITE
          WHERE a.id = o.id
          RETURNING a.id, a.patient_id, a.org_unit_id, a.provider_staff_id,
                    a.appointment_type, a.reason, a.booked_via, a.booked_by,
-                   a.slot_id, a.scheduled_start
+                    a.service_item_id, a.slot_id, a.scheduled_start
       ), released AS (
         UPDATE appointment_slot s
            SET booked_count = GREATEST(0, s.booked_count - 1)
@@ -1126,10 +1148,10 @@ router.post("/appointments/:id/reschedule", requireAnyRole([...APPOINTMENT_WRITE
       ), created AS (
         INSERT INTO appointment (
           patient_id, slot_id, org_unit_id, provider_staff_id, appointment_type,
-          scheduled_start, scheduled_end, status, reason, booked_via, booked_by, rescheduled_from_id
+          scheduled_start, scheduled_end, status, reason, service_item_id, booked_via, booked_by, rescheduled_from_id
         )
         SELECT m.patient_id, c.id, c.org_unit_id, c.provider_staff_id, m.appointment_type,
-               c.starts_at, c.ends_at, 'BOOKED', COALESCE(${input.reason}, m.reason),
+               c.starts_at, c.ends_at, 'BOOKED', COALESCE(${input.reason}, m.reason), m.service_item_id,
                m.booked_via, m.booked_by, m.id
           FROM marked m CROSS JOIN claimed c
         RETURNING id,
@@ -1220,12 +1242,14 @@ router.post("/appointments/:id/check-in", requireAnyRole([...APPOINTMENT_WRITE_R
           FROM opened v
         RETURNING id, ticket_no, stage
       )
-      SELECT v.id AS visit_id, v.visit_no, t.ticket_no, t.stage
-        FROM opened v CROSS JOIN ticket t
+      SELECT v.id AS visit_id, v.visit_no, t.ticket_no, t.stage, p.service_item_id
+        FROM opened v
+        CROSS JOIN ticket t
+        CROSS JOIN payer_choice p
     `);
-    const opened = result.rows[0] as { visit_id: string; visit_no: string; ticket_no: string; stage: string } | undefined;
+    const opened = result.rows[0] as { visit_id: string; visit_no: string; ticket_no: string; stage: string; service_item_id: string | null } | undefined;
     if (!opened) throw conflict("This appointment is not ready to check in.", "APPOINTMENT_CHECK_IN_NOT_ALLOWED");
-    await captureVisitCharge(opened.visit_id, req.user?.id ?? null);
+    await captureVisitCharge(opened.visit_id, req.user?.id ?? null, opened.service_item_id);
     res.json({ data: opened });
   } catch (error) {
     next(error);
@@ -1280,6 +1304,30 @@ router.get("/visits", requireAnyRole([...APPOINTMENT_READ_ROLES]), async (req, r
       ))
       .orderBy(desc(visit.openedAt))
       .limit(200);
+    const visitIds = rows.map((row) => row.visit.id);
+    const billingByVisitId = new Map<string, { status: string; balance: string; settled: boolean }>();
+    if (visitIds.length) {
+      const billRows = await db.select({
+        visitId: bill.visitId,
+        status: bill.status,
+        balance: bill.balance,
+      }).from(bill)
+        .where(and(
+          inArray(bill.visitId, visitIds),
+          sql`${bill.status} <> 'CANCELLED'`,
+        ))
+        .orderBy(desc(bill.createdAt));
+      for (const billRow of billRows) {
+        if (!billRow.visitId) continue;
+        if (billingByVisitId.has(billRow.visitId)) continue;
+        const balanceValue = Number(billRow.balance ?? 0);
+        billingByVisitId.set(billRow.visitId, {
+          status: billRow.status,
+          balance: String(billRow.balance ?? "0"),
+          settled: billRow.status === "PAID" || balanceValue <= 0,
+        });
+      }
+    }
     const masked = await maskedPatientIds(req, rows.map((row) => ({
       patientId: row.patientId,
       confidentiality: row.confidentiality,
@@ -1290,6 +1338,7 @@ router.get("/visits", requireAnyRole([...APPOINTMENT_READ_ROLES]), async (req, r
       if (masked.has(patientId)) {
         return {
           ...row,
+          billing: billingByVisitId.get(row.visit.id) ?? { status: "NONE", balance: "0", settled: true },
           patientName: "Restricted record",
           sex: null,
           dateOfBirth: null,
@@ -1298,6 +1347,7 @@ router.get("/visits", requireAnyRole([...APPOINTMENT_READ_ROLES]), async (req, r
       }
       return {
         ...row,
+        billing: billingByVisitId.get(row.visit.id) ?? { status: "NONE", balance: "0", settled: true },
         sex: accessLevel ? row.sex : null,
         dateOfBirth: accessLevel ? row.dateOfBirth : null,
         phone: accessLevel === "MINIMAL" || accessLevel === null ? null : row.phone,
@@ -1330,16 +1380,24 @@ router.post("/visits", requireAnyRole([...APPOINTMENT_WRITE_ROLES]), async (req,
     }])).has(person.id)) {
       throw forbidden("You do not have access to open a visit for this patient.", "PATIENT_ACCESS_REQUIRED");
     }
+    if (input.serviceItemId) {
+      const [service] = await db.select({ id: serviceItem.id }).from(serviceItem).where(and(
+        eq(serviceItem.id, input.serviceItemId),
+        eq(serviceItem.active, true),
+        eq(serviceItem.isBillable, true),
+      )).limit(1);
+      if (!service) throw validationError("Choose an active billable service.", "APPOINTMENT_SERVICE_INVALID");
+    }
     const appointmentId = randomUUID();
     const visitId = randomUUID();
     const result = await db.execute(sql`
       WITH new_appointment AS (
         INSERT INTO appointment (
           id, patient_id, org_unit_id, appointment_type, scheduled_start, scheduled_end,
-          status, reason, booked_via, booked_by, visit_id
+          status, reason, service_item_id, booked_via, booked_by, visit_id
         ) VALUES (
           ${appointmentId}::uuid, ${input.patientId}::uuid, ${input.orgUnitId}::uuid, 'WALK_IN',
-          now(), now() + interval '15 minutes', 'CHECKED_IN', ${input.reason}, 'FRONT_DESK',
+          now(), now() + interval '15 minutes', 'CHECKED_IN', ${input.reason}, ${input.serviceItemId}::uuid, 'FRONT_DESK',
           ${req.user?.id ?? "system"}, ${visitId}::uuid
         )
         RETURNING *
@@ -1367,7 +1425,7 @@ router.post("/visits", requireAnyRole([...APPOINTMENT_WRITE_ROLES]), async (req,
         FROM new_visit v CROSS JOIN ticket t
     `);
     const opened = result.rows[0] as { visit_id?: string } | undefined;
-    if (opened?.visit_id) await captureVisitCharge(opened.visit_id, req.user?.id ?? null);
+    if (opened?.visit_id) await captureVisitCharge(opened.visit_id, req.user?.id ?? null, input.serviceItemId);
     res.status(201).json({ data: result.rows[0] });
   } catch (error) {
     next(error);

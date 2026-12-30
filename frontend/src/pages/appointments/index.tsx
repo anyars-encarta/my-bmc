@@ -25,6 +25,7 @@ type References = {
   units: Array<{ id: string; code: string; name: string }>;
   providers: Array<{ id: string; employeeId: string; name: string }>;
   consultationServices: Array<{ id: string; code: string; name: string }>;
+  visitServices: Array<{ id: string; code: string; name: string; category: string }>;
 };
 type AppointmentSlot = {
   id: string;
@@ -43,6 +44,8 @@ type AppointmentRecord = {
   id: string;
   patientName: string;
   appointmentType?: string;
+  serviceName?: string | null;
+  serviceCode?: string | null;
   scheduledStart: string;
   scheduledEnd: string;
   status: string;
@@ -179,7 +182,7 @@ function AppointmentPatientSearch({
 }
 
 export function AppointmentsPage() {
-  const [references, setReferences] = useState<References>({ units: [], providers: [], consultationServices: [] });
+  const [references, setReferences] = useState<References>({ units: [], providers: [], consultationServices: [], visitServices: [] });
   const [templates, setTemplates] = useState<ClinicTemplate[]>([]);
   const [slots, setSlots] = useState<AppointmentSlot[]>([]);
   const [appointments, setAppointments] = useState<AppointmentRecord[]>([]);
@@ -198,6 +201,7 @@ export function AppointmentsPage() {
   const [directProviderId, setDirectProviderId] = useState("");
   const [patientChoice, setPatientChoice] = useState<AppointmentPatientChoice | null>(null);
   const [appointmentType, setAppointmentType] = useState("NEW");
+  const [visitServiceId, setVisitServiceId] = useState("");
   const [bookedVia, setBookedVia] = useState("FRONT_DESK");
   const [reason, setReason] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
@@ -244,6 +248,12 @@ export function AppointmentsPage() {
     }))], [references.providers]);
   const serviceOptions = useMemo<SearchableSelectOption[]>(() =>
     [{ value: "", label: "No consultation service" }, ...references.consultationServices.map((service) => ({ value: service.id, label: `${service.name} · ${service.code}` }))], [references.consultationServices]);
+  const visitServiceOptions = useMemo<SearchableSelectOption[]>(() =>
+    references.visitServices.map((service) => ({
+      value: service.id,
+      label: `${service.name} · ${service.code} · ${service.category.replaceAll("_", " ")}`,
+      keywords: `${service.code} ${service.category}`,
+    })), [references.visitServices]);
   const currentScheduleKey = `${weekStart}|${unitId}|${statusFilter}`;
   const scheduleIsCurrent = Boolean(unitId) && !scheduleLoading && loadedScheduleKey === currentScheduleKey;
   const visibleSlots = scheduleIsCurrent ? slots : [];
@@ -414,6 +424,10 @@ export function AppointmentsPage() {
       toast.error("Choose a patient.");
       return;
     }
+    if (!visitServiceId) {
+      toast.error("Choose the service the patient is coming for.");
+      return;
+    }
     if (bookingMode === "slot" && !selectedSlotId) {
       toast.error("Choose an available slot.");
       return;
@@ -426,13 +440,14 @@ export function AppointmentsPage() {
     setActiveAction("book-appointment");
     try {
       const booking = bookingMode === "slot"
-        ? { patientId: patientChoice.id, slotId: selectedSlotId, appointmentType, bookedVia, reason: reason || null }
+        ? { patientId: patientChoice.id, slotId: selectedSlotId, serviceItemId: visitServiceId, appointmentType, bookedVia, reason: reason || null }
         : {
           patientId: patientChoice.id,
           orgUnitId: unitId,
           providerStaffId: directProviderId || null,
           scheduledStart: new Date(directStartAt).toISOString(),
           durationMinutes: Number(directDurationMinutes),
+          serviceItemId: visitServiceId,
           appointmentType,
           bookedVia,
           reason: reason || null,
@@ -444,6 +459,7 @@ export function AppointmentsPage() {
       toast.success("Appointment booked.");
       setPatientChoice(null);
       setSelectedSlotId("");
+      setVisitServiceId("");
       setReason("");
       setDirectProviderId("");
       await Promise.all([loadSchedule(), loadRescheduleSlots(unitId)]);
@@ -694,6 +710,16 @@ export function AppointmentsPage() {
                 <Label>Patient</Label>
                 <AppointmentPatientSearch value={patientChoice} onChange={setPatientChoice} />
               </div>
+              <div className="space-y-2">
+                <Label>Service patient is coming for</Label>
+                <SearchableSelect
+                  options={visitServiceOptions}
+                  value={visitServiceId}
+                  onValueChange={setVisitServiceId}
+                  placeholder="Choose service"
+                  searchPlaceholder="Search services…"
+                />
+              </div>
               {bookingMode === "direct" ? (
                 <div className="grid gap-3 sm:grid-cols-2">
                   <div className="space-y-2">
@@ -742,7 +768,7 @@ export function AppointmentsPage() {
                 <Label htmlFor="appointment-reason">Reason (optional)</Label>
                 <Input id="appointment-reason" maxLength={300} value={reason} onChange={(event) => setReason(event.target.value)} />
               </div>
-              <Button disabled={busy || !patientChoice ||
+              <Button disabled={busy || !patientChoice || !visitServiceId ||
                 (bookingMode === "slot" && (!scheduleIsCurrent || !selectedSlotId)) ||
                 (bookingMode === "direct" && (!unitId || !directStartAt || !directDurationMinutes))}
                 className="cursor-pointer"
@@ -794,6 +820,9 @@ export function AppointmentsPage() {
                 <p className="text-sm text-muted-foreground">
                   {record.providerName ?? "Clinic team"}{record.providerEmployeeId ? ` · Employee ID: ${record.providerEmployeeId}` : ""} · {(record.appointmentType ?? "Appointment").replaceAll("_", " ")}
                 </p>
+                {record.serviceName ? (
+                  <p className="text-sm text-muted-foreground">{record.serviceName}{record.serviceCode ? ` · ${record.serviceCode}` : ""}</p>
+                ) : null}
               </div>
               <div className="flex items-center gap-2">
                 <Badge variant={record.status === "BOOKED" ? "secondary" : "outline"}>{record.status.replaceAll("_", " ")}</Badge>

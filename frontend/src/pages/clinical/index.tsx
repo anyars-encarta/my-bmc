@@ -30,6 +30,7 @@ import { fetchMe } from "@/providers/me";
 
 type VisitRow = {
   visit: { id: string; visitType: string; payerType: string; currentUnitId: string | null; openedAt: string; status: string };
+  billing: { status: string; balance: string; settled: boolean };
   patientName: string;
   sex: string | null;
   dateOfBirth: string | null;
@@ -492,7 +493,7 @@ export function ClinicalPage() {
   );
   const visitOptions = useMemo<SearchableSelectOption[]>(() => visits.map((row) => ({
     value: row.visit.id,
-    label: `${row.patientName} · ${row.unitName ?? "Clinic"} · ${row.visit.visitType}`,
+    label: `${row.patientName} · ${row.unitName ?? "Clinic"} · ${row.visit.visitType} · ${row.billing.settled ? "Settled" : `Outstanding ${Number(row.billing.balance).toFixed(2)}`}`,
     keywords: row.unitName ?? "",
   })), [visits]);
   const unitOptions = useMemo<SearchableSelectOption[]>(() => units.map((unit) => ({
@@ -1240,7 +1241,14 @@ export function ClinicalPage() {
               placeholder="Select a patient visit" searchPlaceholder="Search patient or clinic" />
           </div>
           <div className="text-sm text-muted-foreground">
-            {selectedVisit ? <span><strong className="text-foreground">{selectedVisit.patientName}</strong> · {selectedVisit.unitName ?? "Clinic"} · {selectedVisit.visit.visitType}</span> : "No open visits in this worklist."}
+            {selectedVisit ? (
+              <span className="inline-flex items-center gap-2">
+                <strong className="text-foreground">{selectedVisit.patientName}</strong> · {selectedVisit.unitName ?? "Clinic"} · {selectedVisit.visit.visitType}
+                <Badge variant={selectedVisit.billing.settled ? "default" : "destructive"}>
+                  {selectedVisit.billing.settled ? "Bill settled" : `Outstanding ${Number(selectedVisit.billing.balance).toFixed(2)}`}
+                </Badge>
+              </span>
+            ) : "No open visits in this worklist."}
           </div>
         </CardContent>
       </Card>

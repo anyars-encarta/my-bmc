@@ -253,6 +253,13 @@
       "when": 1796395200000,
       "tag": "0035_nhia_diagnosis_icd_catalogs",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1796472000000,
+      "tag": "0036_appointment_service_item",
+      "breakpoints": true
     }
   ]
 }

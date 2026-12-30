@@ -79,6 +79,11 @@ const openPrintPopup = () => {
   return popup;
 };
 
+const withPrintAutoClose = (html: string) => {
+  const script = `<script>(function(){const closePopup=()=>{setTimeout(()=>window.close(),50);};window.addEventListener('afterprint',closePopup);const media=window.matchMedia&&window.matchMedia('print');if(media&&media.addEventListener){media.addEventListener('change',function(event){if(!event.matches){closePopup();}});}})();</script>`;
+  return html.includes("</body>") ? html.replace("</body>", `${script}</body>`) : `${html}${script}`;
+};
+
 const printReceiptPopup = async (receiptId: string, popup?: Window | null) => {
   const target = popup ?? openPrintPopup();
   if (!target) return;
@@ -90,7 +95,7 @@ const printReceiptPopup = async (receiptId: string, popup?: Window | null) => {
     if (!response.ok) throw new Error("Receipt could not be loaded.");
     const html = await response.text();
     target.document.open();
-    target.document.write(html);
+    target.document.write(withPrintAutoClose(html));
     target.document.close();
     window.setTimeout(() => {
       target.focus();
@@ -331,7 +336,6 @@ export function BillingPage() {
       toast.error("Open a cashier session before taking cash.");
       return;
     }
-    const printWindow = paymentMethod === "MOMO" ? null : openPrintPopup();
     setBusy(true);
     try {
       const { data } = await registryRequest<{ payment: { id: string }; receipt?: { id: string } | null }>(`bills/${billDetails.id}/payments`, {
@@ -346,9 +350,7 @@ export function BillingPage() {
       });
       toast.success(paymentMethod === "MOMO" ? "MoMo request submitted." : "Payment confirmed.");
       if (data.receipt?.id) {
-        await printReceiptPopup(data.receipt.id, printWindow);
-      } else if (printWindow) {
-        printWindow.close();
+        await printReceiptPopup(data.receipt.id);
       }
       setPaymentAmount("");
       setTenderedAmount("");
@@ -357,7 +359,6 @@ export function BillingPage() {
       await refreshBills();
       await refreshGates();
     } catch (error) {
-      if (printWindow) printWindow.close();
       toast.error(errorMessage(error, "Payment could not be recorded."));
     } finally {
       setBusy(false);

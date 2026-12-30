@@ -875,6 +875,7 @@ export const appointment = pgTable("appointment", {
   slotId: uuid("slot_id"),
   orgUnitId: uuid("org_unit_id").notNull(),
   providerStaffId: uuid("provider_staff_id"),
+  serviceItemId: uuid("service_item_id"),
   appointmentType: varchar("appointment_type", { length: 10 }).notNull(),
   scheduledStart: timestamp("scheduled_start", { withTimezone: true }).notNull(),
   scheduledEnd: timestamp("scheduled_end", { withTimezone: true }).notNull(),

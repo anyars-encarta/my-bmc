@@ -194,7 +194,11 @@ const insertLine = async (input: {
   return inserted.rows.length > 0;
 };
 
-export const captureVisitCharge = async (visitId: string, actorUserId: string | null) => {
+export const captureVisitCharge = async (
+  visitId: string,
+  actorUserId: string | null,
+  preferredServiceItemId?: string | null,
+) => {
   const [visitRow] = await db.select({
     id: visit.id,
     visitType: visit.visitType,
@@ -203,7 +207,19 @@ export const captureVisitCharge = async (visitId: string, actorUserId: string | 
   }).from(visit).where(eq(visit.id, visitId)).limit(1);
   if (!visitRow || visitRow.visitType === "INPATIENT") return;
   const openBill = await ensureOpenBill(visitId, actorUserId);
-  const [consultation] = await db.select({
+  const [preferredService] = preferredServiceItemId
+    ? await db.select({
+      id: serviceItem.id,
+      name: serviceItem.name,
+    }).from(serviceItem).where(and(
+      eq(serviceItem.id, preferredServiceItemId),
+      eq(serviceItem.active, true),
+      eq(serviceItem.isBillable, true),
+    )).limit(1)
+    : [];
+  const [consultation] = preferredService
+    ? [preferredService]
+    : await db.select({
     id: serviceItem.id,
     name: serviceItem.name,
   }).from(serviceItem).where(and(eq(serviceItem.active, true), eq(serviceItem.category, "CONSULTATION"))).orderBy(asc(serviceItem.name)).limit(1);

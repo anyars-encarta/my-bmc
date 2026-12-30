@@ -234,12 +234,12 @@ Sprint 6 jobs retry punch processing and interrupted approvals, auto-close overd
 
 | Method | Path | Roles | Notes |
 |---|---|---|---|
-| GET | `/appointment-references` | RG DR | active clinical units, clinical providers (Employee ID) and consultation services; feeds pickers |
+| GET | `/appointment-references` | RG DR | active clinical units, clinical providers (Employee ID), consultation services, and billable visit services for booking |
 | GET/POST/PATCH | `/clinic-session-templates` | UM HA | provider optional (pooled clinic) |
 | GET | `/appointment-slots?unitId&providerId&from&to&available=true` | RG DR | derived from rosters |
-| GET/POST/PATCH | `/appointments` · `/appointments/:id` | RG | atomic slot claim; `409 SLOT_FULL`; overlapping patient bookings return `409` |
+| GET/POST/PATCH | `/appointments` · `/appointments/:id` | RG | booking requires `serviceItemId` (billable service); atomic slot claim; `409 SLOT_FULL`; overlapping patient bookings return `409` |
 | POST | `/appointments/:id/cancel` · `/:id/reschedule` · `/:id/check-in` · `/:id/complete` | RG | check-in opens the visit and issues a queue ticket |
-| GET | `/visits?status=OPEN&unitId` · POST `/visits` (walk-in/emergency) · POST `/:id/close` | RG DR NU | |
+| GET | `/visits?status=OPEN&unitId` · POST `/visits` (walk-in/emergency) · POST `/:id/close` | RG DR NU | open visits include `billing` summary (`status`, `balance`, `settled`) for clinical visibility |
 | GET/POST | `/queue?unitId&stage=` · `/queue/:id/call` · `/recall` · `/serve` · `/skip` · `/complete` | RG NU DR | display board uses SSE `/queue/stream?unitId=` |
 | GET | `/appointment-rebook-tasks` · POST `/:id/cancel` | RG | roster changes close future slots and create idempotent rebooking tasks |
 | POST/GET | `/visits/:id/triage` | NU DR | triage category + vitals |
