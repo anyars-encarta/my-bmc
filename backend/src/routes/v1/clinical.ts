@@ -1701,9 +1701,8 @@ const resolveOrderServiceItemId = async (
     }).from(serviceItem).where(and(
       eq(serviceItem.id, explicitServiceItemId),
       eq(serviceItem.active, true),
-      eq(serviceItem.isBillable, true),
     )).limit(1);
-    if (!service) throw validationError("Choose an active billable service.", "ORDER_SERVICE_INVALID");
+    if (!service) throw validationError("Choose an active service.", "ORDER_SERVICE_INVALID");
     if (expectedCategory && service.category !== expectedCategory) {
       throw validationError("Selected service does not match the order type.", "ORDER_SERVICE_CATEGORY_INVALID");
     }
@@ -1714,11 +1713,10 @@ const resolveOrderServiceItemId = async (
     id: serviceItem.id,
   }).from(serviceItem).where(and(
     eq(serviceItem.active, true),
-    eq(serviceItem.isBillable, true),
     sql`${serviceItem.category} = ${expectedCategory}`,
   )).orderBy(asc(serviceItem.name)).limit(1);
   if (!fallback) {
-    throw validationError("No billable service is configured for this order type.", "ORDER_BILLING_SERVICE_MISSING");
+    throw validationError("No active service is configured for this order type.", "ORDER_BILLING_SERVICE_MISSING");
   }
   return fallback.id;
 };

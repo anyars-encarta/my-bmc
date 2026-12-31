@@ -6,6 +6,11 @@ import {
   bill,
   billLine,
   clinicalOrder,
+  investigation,
+  medicine,
+  procedureCatalog,
+  prescription,
+  prescriptionItem,
   priceList,
   priceListItem,
   serviceItem,
@@ -246,6 +251,7 @@ export const captureOrderCharge = async (orderId: string, actorUserId: string | 
     orderType: clinicalOrder.orderType,
     serviceItemId: clinicalOrder.serviceItemId,
     quantity: clinicalOrder.quantity,
+    clinicalIndication: clinicalOrder.clinicalIndication,
     orderedAt: clinicalOrder.orderedAt,
   }).from(clinicalOrder).where(eq(clinicalOrder.id, orderId)).limit(1);
   if (!orderRow) return;
@@ -261,7 +267,76 @@ export const captureOrderCharge = async (orderId: string, actorUserId: string | 
   }).from(serviceItem).where(eq(serviceItem.id, sourceServiceItemId)).limit(1);
   if (!service) throw validationError("The order service item is unavailable.", "ORDER_BILLING_SERVICE_MISSING");
   const serviceDate = orderRow.orderedAt.toISOString().slice(0, 10);
-  const unitPrice = await resolvePrice(openBill.priceListId, sourceServiceItemId, serviceDate);
+  const [visitRow] = await db.select({
+    payerType: visit.payerType,
+  }).from(visit).where(eq(visit.id, orderRow.visitId)).limit(1);
+  const payerType = visitRow?.payerType ?? "CASH";
+  const asMoney = (value: string | null | undefined) => {
+    const parsed = Number(value ?? "");
+    return Number.isFinite(parsed) ? parsed : null;
+  };
+  const selectTariff = (values: { nhisTariff: string | null; topup: string | null; selfTariff: string | null }) => {
+    const nhis = asMoney(values.nhisTariff);
+    const topup = asMoney(values.topup);
+    const self = asMoney(values.selfTariff);
+    if (payerType === "NHIS") {
+      const combined = (nhis ?? 0) + (topup ?? 0);
+      if (combined > 0) return combined.toFixed(2);
+      return self !== null ? self.toFixed(2) : null;
+    }
+    if (self !== null) return self.toFixed(2);
+    if (topup !== null) return topup.toFixed(2);
+    if (nhis !== null) return nhis.toFixed(2);
+    return null;
+  };
+  let unitPrice: string | null = null;
+  if (orderRow.orderType === "MEDICATION") {
+    const medItems = await db.select({
+      quantityPrescribed: prescriptionItem.quantityPrescribed,
+      nhisTariff: medicine.nhisTariff,
+      topup: medicine.topup,
+      selfTariff: medicine.selfTariff,
+    }).from(prescriptionItem)
+      .innerJoin(prescription, eq(prescription.id, prescriptionItem.prescriptionId))
+      .innerJoin(medicine, eq(medicine.id, prescriptionItem.drugId))
+      .where(and(
+        eq(prescription.orderId, orderId),
+        sql`${prescriptionItem.status} <> 'CANCELLED'`,
+      ));
+    if (medItems.length) {
+      const total = medItems.reduce((sum, item) => {
+        const quantity = asMoney(item.quantityPrescribed) ?? 0;
+        const tariff = asMoney(selectTariff(item));
+        return sum + quantity * (tariff ?? 0);
+      }, 0);
+      unitPrice = total.toFixed(2);
+    }
+  } else {
+    const gdrgCode = orderRow.clinicalIndication?.split(" · ")[0]?.trim() ?? "";
+    if (gdrgCode && (orderRow.orderType === "LAB" || orderRow.orderType === "PROCEDURE")) {
+      const [catalogPrice] = orderRow.orderType === "LAB"
+        ? await db.select({
+          nhisTariff: investigation.nhisTariff,
+          topup: investigation.topup,
+          selfTariff: investigation.selfTariff,
+        }).from(investigation).where(and(
+          eq(investigation.active, true),
+          sql`lower(${investigation.gDrg}) = lower(${gdrgCode})`,
+        )).limit(1)
+        : await db.select({
+          nhisTariff: procedureCatalog.nhisTariff,
+          topup: procedureCatalog.topup,
+          selfTariff: procedureCatalog.selfTariff,
+        }).from(procedureCatalog).where(and(
+          eq(procedureCatalog.active, true),
+          sql`lower(${procedureCatalog.gDrg}) = lower(${gdrgCode})`,
+        )).limit(1);
+      if (catalogPrice) unitPrice = selectTariff(catalogPrice);
+    }
+  }
+  if (unitPrice === null) {
+    unitPrice = await resolvePrice(openBill.priceListId, sourceServiceItemId, serviceDate);
+  }
   const inserted = await insertLine({
     billId: openBill.id,
     serviceItemId: sourceServiceItemId,
