@@ -484,7 +484,26 @@ router.get("/investigations", requireAnyRole(CLINICAL_READ), async (req, res, ne
         ? undefined
         : eq(investigation.active, active);
     const [rows, totalRows] = await Promise.all([
-      db.select().from(investigation).where(where).orderBy(asc(investigation.name)).limit(limit).offset((page - 1) * limit),
+      db.select({
+        id: investigation.id,
+        gDrg: investigation.gDrg,
+        name: investigation.name,
+        covered: investigation.covered,
+        nhisTariff: investigation.nhisTariff,
+        topup: investigation.topup,
+        selfTariff: investigation.selfTariff,
+        active: investigation.active,
+        serviceItemId: sql<string | null>`(
+          SELECT si.id
+          FROM service_item si
+          WHERE si.active = true
+            AND si.is_billable = true
+            AND si.category = 'LAB'
+            AND lower(coalesce(si.gdrg_code, '')) = lower(${investigation.gDrg})
+          ORDER BY si.name ASC
+          LIMIT 1
+        )`,
+      }).from(investigation).where(where).orderBy(asc(investigation.name)).limit(limit).offset((page - 1) * limit),
       db.select({ total: sql<number>`count(*)`.mapWith(Number) }).from(investigation).where(where),
     ]);
     const total = totalRows[0]?.total ?? 0;
@@ -553,7 +572,26 @@ router.get("/procedures", requireAnyRole(CLINICAL_READ), async (req, res, next) 
         ? undefined
         : eq(procedureCatalog.active, active);
     const [rows, totalRows] = await Promise.all([
-      db.select().from(procedureCatalog).where(where).orderBy(asc(procedureCatalog.name)).limit(limit).offset((page - 1) * limit),
+      db.select({
+        id: procedureCatalog.id,
+        gDrg: procedureCatalog.gDrg,
+        name: procedureCatalog.name,
+        covered: procedureCatalog.covered,
+        nhisTariff: procedureCatalog.nhisTariff,
+        topup: procedureCatalog.topup,
+        selfTariff: procedureCatalog.selfTariff,
+        active: procedureCatalog.active,
+        serviceItemId: sql<string | null>`(
+          SELECT si.id
+          FROM service_item si
+          WHERE si.active = true
+            AND si.is_billable = true
+            AND si.category = 'PROCEDURE'
+            AND lower(coalesce(si.gdrg_code, '')) = lower(${procedureCatalog.gDrg})
+          ORDER BY si.name ASC
+          LIMIT 1
+        )`,
+      }).from(procedureCatalog).where(where).orderBy(asc(procedureCatalog.name)).limit(limit).offset((page - 1) * limit),
       db.select({ total: sql<number>`count(*)`.mapWith(Number) }).from(procedureCatalog).where(where),
     ]);
     const total = totalRows[0]?.total ?? 0;
@@ -1641,6 +1679,49 @@ const orderSchema = z.object({
   notes: optionalText(2000),
   overrides: overrideSchema,
 });
+const billingCategoryByOrderType: Record<string, string> = {
+  LAB: "LAB",
+  IMAGING: "IMAGING",
+  PROCEDURE: "PROCEDURE",
+  REFERRAL: "OTHER",
+  NURSING: "NURSING",
+  CONSULT_REQUEST: "CONSULTATION",
+  DIET: "OTHER",
+  MEDICATION: "DRUG",
+};
+const resolveOrderServiceItemId = async (
+  orderType: string,
+  explicitServiceItemId: string | null,
+) => {
+  const expectedCategory = billingCategoryByOrderType[orderType];
+  if (explicitServiceItemId) {
+    const [service] = await db.select({
+      id: serviceItem.id,
+      category: serviceItem.category,
+    }).from(serviceItem).where(and(
+      eq(serviceItem.id, explicitServiceItemId),
+      eq(serviceItem.active, true),
+      eq(serviceItem.isBillable, true),
+    )).limit(1);
+    if (!service) throw validationError("Choose an active billable service.", "ORDER_SERVICE_INVALID");
+    if (expectedCategory && service.category !== expectedCategory) {
+      throw validationError("Selected service does not match the order type.", "ORDER_SERVICE_CATEGORY_INVALID");
+    }
+    return service.id;
+  }
+  if (!expectedCategory) return null;
+  const [fallback] = await db.select({
+    id: serviceItem.id,
+  }).from(serviceItem).where(and(
+    eq(serviceItem.active, true),
+    eq(serviceItem.isBillable, true),
+    sql`${serviceItem.category} = ${expectedCategory}`,
+  )).orderBy(asc(serviceItem.name)).limit(1);
+  if (!fallback) {
+    throw validationError("No billable service is configured for this order type.", "ORDER_BILLING_SERVICE_MISSING");
+  }
+  return fallback.id;
+};
 const paymentGateEnabled = () => process.env.HAMS_PAY_BEFORE_SERVICE_OPD === "true";
 const orderPaymentRequired = (visitRow: { payerType: string; visitType: string }, priority: string) =>
   paymentGateEnabled() && visitRow.payerType === "CASH" &&
@@ -1652,17 +1733,13 @@ router.post("/encounters/:id/orders", requireAnyRole(DOCTORS), async (req, res, 
     const record = await loadEncounter(req, encounterId);
     assertOpenEncounter(record);
     const payload = parseBody(orderSchema, req.body);
-    if (payload.serviceItemId) {
-      const [service] = await db.select({ id: serviceItem.id }).from(serviceItem)
-        .where(and(eq(serviceItem.id, payload.serviceItemId), eq(serviceItem.active, true))).limit(1);
-      if (!service) throw validationError("Choose an active service.", "ORDER_SERVICE_INVALID");
-    }
+    const resolvedServiceItemId = await resolveOrderServiceItemId(payload.orderType, payload.serviceItemId);
     const duplicate = await db.select({ id: clinicalOrder.id }).from(clinicalOrder).where(and(
       eq(clinicalOrder.encounterId, encounterId),
       eq(clinicalOrder.orderType, payload.orderType),
       eq(clinicalOrder.status, "ORDERED"),
-      payload.serviceItemId
-        ? eq(clinicalOrder.serviceItemId, payload.serviceItemId)
+      resolvedServiceItemId
+        ? eq(clinicalOrder.serviceItemId, resolvedServiceItemId)
         : payload.clinicalIndication
           ? eq(clinicalOrder.clinicalIndication, payload.clinicalIndication)
           : isNull(clinicalOrder.serviceItemId),
@@ -1685,7 +1762,7 @@ router.post("/encounters/:id/orders", requireAnyRole(DOCTORS), async (req, res, 
       orderType: payload.orderType,
       priority: payload.priority,
       status: "ORDERED",
-      serviceItemId: payload.serviceItemId,
+      serviceItemId: resolvedServiceItemId,
       quantity: String(payload.quantity),
       clinicalIndication: payload.clinicalIndication,
       notes: payload.notes,
@@ -2050,6 +2127,19 @@ router.post("/encounters/:id/prescriptions", requireAnyRole(DOCTORS), async (req
     if (medicineRows.length !== new Set(payload.items.map((item) => item.drugId)).size) {
       throw validationError("One or more selected medicines are inactive or unavailable.", "PRESCRIPTION_DRUG_INVALID");
     }
+    const medicineCodes = Array.from(new Set(medicineRows.map((row) => row.code.trim()).filter((value) => value.length > 0)));
+    const [mappedMedicationService] = medicineCodes.length
+      ? await db.select({
+        id: serviceItem.id,
+      }).from(serviceItem).where(and(
+        eq(serviceItem.active, true),
+        eq(serviceItem.isBillable, true),
+        eq(serviceItem.category, "DRUG"),
+        inArray(serviceItem.code, medicineCodes),
+      )).orderBy(asc(serviceItem.name)).limit(1)
+      : [];
+    const prescriptionServiceItemId = mappedMedicationService?.id
+      ?? await resolveOrderServiceItemId("MEDICATION", null);
     const itemMedicineById = new Map(medicineRows.map((row) => [row.id, row]));
     const medicineIds = Array.from(new Set(payload.items.map((item) => item.drugId)));
     const medicineDrugMap = new Map<string, string>();
@@ -2240,11 +2330,11 @@ router.post("/encounters/:id/prescriptions", requireAnyRole(DOCTORS), async (req
       WITH created_order AS (
         INSERT INTO clinical_order (
           id, order_no, encounter_id, patient_id, visit_id, order_type, priority, status,
-          quantity, clinical_indication, notes, payment_required, ordered_by_staff_id
+          service_item_id, quantity, clinical_indication, notes, payment_required, ordered_by_staff_id
         ) VALUES (
           ${orderId}::uuid, ${orderNo}, ${encounterId}::uuid, ${record.patientId}::uuid, ${record.visitId}::uuid,
           'MEDICATION', ${payload.items.some((item) => item.frequencyCode === "STAT") ? "STAT" : "ROUTINE"},
-          'ORDERED', ${items.length}, ${payload.notes}, ${payload.notes}, ${paymentRequired}, ${clinician.id}::uuid
+          'ORDERED', ${prescriptionServiceItemId}::uuid, ${items.length}, ${payload.notes}, ${payload.notes}, ${paymentRequired}, ${clinician.id}::uuid
         ) RETURNING id
       ),
       created_prescription AS (

@@ -97,7 +97,7 @@ type EncounterRecord = {
   orders: Array<{ id: string; orderType: string; status: string; priority: string; clinicalIndication: string | null; paymentRequired: boolean; paymentClearedAt: string | null }>;
   prescriptions: Array<{ id: string; rxNo: string; status: string; validUntil: string | null; items: Array<{ id: string; drugId: string; dose: string; doseUnit: string; frequencyCode: string; route: string; quantityPrescribed: string }> }>;
 };
-type SearchOption = { id: string; label: string; description?: string; route?: string | null; searchTerm?: string };
+type SearchOption = { id: string; label: string; description?: string; route?: string | null; searchTerm?: string; serviceItemId?: string | null };
 type DiagnosisType = "PRIMARY" | "SECONDARY" | "DIFFERENTIAL";
 type SafetyAlert = { code: string; message: string };
 type SafetyOverride = { code: string; reason: string };
@@ -701,13 +701,14 @@ export function ClinicalPage() {
   }, []);
   const findInvestigations = useCallback(async (term: string): Promise<SearchOption[]> => {
     const endpoint = orderType === "PROCEDURE" ? "procedures" : "investigations";
-    const result = await clinicalRequest<Array<{ id: string; gDrg: string; name: string; covered: boolean }>>(
+    const result = await clinicalRequest<Array<{ id: string; gDrg: string; name: string; covered: boolean; serviceItemId?: string | null }>>(
       withQuery(endpoint, { q: term, limit: 30 }),
     );
     return result.data.map((row) => ({
       id: row.id,
       label: `${row.gDrg} · ${row.name}`,
       description: row.covered ? "Covered" : "Not covered",
+      serviceItemId: row.serviceItemId ?? null,
     }));
   }, [orderType]);
 
@@ -883,7 +884,7 @@ export function ClinicalPage() {
         body: {
           orderType,
           priority: orderPriority,
-          serviceItemId: null,
+          serviceItemId: investigationChoice?.serviceItemId ?? null,
           clinicalIndication: investigationChoice?.label ?? null,
           notes: orderNotes || null,
           overrides,
